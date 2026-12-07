@@ -1,6 +1,6 @@
 {
   "source": "implementation/tangle/parsing.md",
-  "source_hash": "7a8b9409d302a4f7",
+  "source_hash": "78eb9575c78c97c3",
   "pipelines": [
     {
       "kind": "identity-tangle",

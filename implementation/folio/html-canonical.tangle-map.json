@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/html-canonical.md",
-  "source_hash": "fbf68baef4c03c19",
+  "source_hash": "24176225d193763e",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/html_canonical.rs",
-          "hash": "13b5c8ded560c6db"
+          "hash": "e3840f9ee32176de"
         }
       ]
     }

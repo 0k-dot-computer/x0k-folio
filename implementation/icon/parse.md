@@ -198,14 +198,22 @@ impl Grid {
 
 An icon never names a colour; it names what a stroke *is*. Four roles,
 and `none`. A `fill` or `stroke` that says anything else — a hex value, a
-named colour, `currentColor`, a `url()` — is kept verbatim as a
+named colour, a `url()` — is kept verbatim as a
 `Literal`, because the checker's refusal of it wants to quote it back.
 
 A mark drawn at the profile's figure grade may also name a theme colour
 role: `process` for a living thing, `error` for its failure
 (`x0k:design/icon-profile` § "The figure grade"). Such a name is read as a
 `Colour`, a role the live theme resolves, and the icon checker refuses it
-as a literal paint, so an icon still speaks only the four roles.
+as a literal paint, so an icon still speaks only the four roles. A figure
+may also paint three of a drawn mark's inks by their ink names: `plate`,
+the plate's fine line, `live`, the colour of work passing, and `slate`,
+the accent at rest. They are read as a `Colour` too, and each painter
+resolves one as it resolves that ink. A figure may also paint SVG's own
+`currentColor`, the colour of the words it stands among, as a count's star
+is drawn in its count's colour. It is read as a `Colour` as well; a figure
+drawn as a member's mark stands among no words, so its painter gives it
+the text colour, as an SVG's `color` is inherited from its page.
 
 <a name="chunk-role"></a><sub>[`src/parse.rs`](../../crates/x0k-icon/src/parse.rs) · `#role`</sub>
 
@@ -258,7 +266,8 @@ pub enum Paint {
     None,
     /// One of the four roles.
     Role(Role),
-    /// A theme colour role, one of [`COLOUR_ROLES`]: a figure's paint.
+    /// A theme colour role, one of [`COLOUR_ROLES`], a drawn mark's ink,
+    /// one of [`INK_PAINTS`], or [`CURRENT_COLOUR`]: a figure's paint.
     Colour(&'static str),
     /// A value outside the profile, kept verbatim.
     Literal(String),
@@ -267,6 +276,13 @@ pub enum Paint {
 /// The theme colour roles a figure-grade mark may paint, by the name an
 /// author writes and the stem of the theme's `--color-<name>` variable.
 pub const COLOUR_ROLES: [&str; 8] = ["process", "error", "warning", "success", "thinking", "ghost", "text", "border"];
+
+/// The drawn marks' inks a figure-grade mark may paint, by their ink
+/// names: the plate's line, the live colour and the slate.
+pub const INK_PAINTS: [&str; 3] = ["plate", "live", "slate"];
+
+/// SVG's own paint for the colour of the words a figure stands among.
+pub const CURRENT_COLOUR: &str = "currentColor";
 
 impl Paint {
     fn parse(value: &str) -> Paint {
@@ -277,7 +293,7 @@ impl Paint {
         if let Some(role) = Role::from_name(value) {
             return Paint::Role(role);
         }
-        match COLOUR_ROLES.iter().find(|name| **name == value) {
+        match COLOUR_ROLES.iter().chain(&INK_PAINTS).chain([&CURRENT_COLOUR]).find(|name| **name == value) {
             Some(name) => Paint::Colour(name),
             None => Paint::Literal(value.to_string()),
         }
@@ -403,7 +419,29 @@ different facts: an absent `fill` on a `path` is SVG's default black,
 which the checker treats as unpainted, while `fill="none"` is an author
 saying so. The three opacities are read as numbers wherever they are
 written, and also named among the unadmitted attributes: the figure grade
-admits them, and the icon checker refuses them by that name.
+admits them, and the icon checker refuses them by that name. So is
+`vector-effect`: SVG's `non-scaling-stroke` is a figure's **screen-pixel
+stroke unit**, an element whose stroke width and dashes are screen pixels
+at any size the figure is drawn, and is read as `non_scaling_stroke`. Any
+other value leaves it false, and the attribute is refused by name at both
+grades.
+
+A figure's group may also apply a **drawing primitive** (the contract is
+`entity-graph/engine/authored-marks`, "Drawing parameters"): `repeat`,
+`sector` or `pattern`, with the attributes that set it (`step`, `about`,
+`pattern-transform`). The reader keeps every such attribute a `g` carries, raw, as `primitive`, in
+the order written; what its values mean is the mark machinery's, which
+knows the mark's declared inputs. They are also named among the
+unadmitted attributes, so an icon refuses them by name and the figure
+grade decides which a group may carry.
+
+A figure's `polyline` may take its whole `points` from one of the mark's
+inputs, written as SVG writes points and named as a primitive's setting
+names one: `points="{sigil}"`. The reader keeps it, raw, as the
+polyline's `primitive`, reads the polyline as having no points of its
+own, and names `points` among its unadmitted attributes, so an icon
+refuses it by name. An input stands for the whole attribute: a list that
+mixes numbers and a name, or names two, does not read.
 
 <a name="chunk-element"></a><sub>[`src/parse.rs`](../../crates/x0k-icon/src/parse.rs) · `#element`</sub>
 
@@ -422,7 +460,14 @@ pub struct Element {
     pub dasharray: Option<Vec<f64>>,
     /// `opacity`, `fill-opacity` and `stroke-opacity`, as written.
     pub opacity: Opacity,
+    /// `vector-effect="non-scaling-stroke"`: the stroke's width and dashes
+    /// are screen pixels, not view-box units. Not inherited, as in SVG.
+    pub non_scaling_stroke: bool,
     pub transform: Option<Transform>,
+    /// A group's drawing-primitive attributes ([`PRIMITIVE_ATTRIBUTES`]),
+    /// each name and its value raw, in the order written; for a polyline
+    /// whose `points` names an input, `points` and its value.
+    pub primitive: Vec<(String, String)>,
     /// Attributes the element's row does not admit, by name — `style`,
     /// `id`, `opacity`, a cap or join — kept for the checker.
     pub unknown_attrs: Vec<String>,
@@ -685,7 +730,9 @@ fn foreign_element(ordinal: usize, what: &str) -> Element {
         stroke_width: None,
         dasharray: None,
         opacity: Opacity::default(),
+        non_scaling_stroke: false,
         transform: None,
+        primitive: Vec::new(),
         unknown_attrs: Vec::new(),
         children: Vec::new(),
     }
@@ -719,6 +766,10 @@ fn read_element(node: Node, ordinal: &mut usize) -> Result<Element, ParseError> 
     if attr("fill-rule").is_some_and(|v| v.trim() != "evenodd") {
         unknown_attrs.push("fill-rule".to_string());
     }
+    let input_points = attr("points").filter(|v| tag == "polyline" && names_an_input(v));
+    if input_points.is_some() {
+        unknown_attrs.push("points".to_string());
+    }
     let shape = read_shape(node, tag)?;
     let children = match &shape {
         Shape::Foreign(_) => Vec::new(),
@@ -740,10 +791,32 @@ fn read_element(node: Node, ordinal: &mut usize) -> Result<Element, ParseError> 
             fill: attr("fill-opacity").map(|v| number(tag, "fill-opacity", v)).transpose()?,
             stroke: attr("stroke-opacity").map(|v| number(tag, "stroke-opacity", v)).transpose()?,
         },
+        non_scaling_stroke: attr("vector-effect").is_some_and(|v| v.trim() == "non-scaling-stroke"),
         transform: attr("transform").map(Transform::parse),
+        primitive: node
+            .attributes()
+            .filter(|a| tag == "g" && PRIMITIVE_ATTRIBUTES.contains(&a.name()))
+            .map(|a| (a.name().to_string(), a.value().to_string()))
+            .chain(input_points.map(|v| ("points".to_string(), v.to_string())))
+            .collect(),
         unknown_attrs,
         children,
     })
+}
+
+/// The drawing primitives a figure's group may apply, each by the
+/// attribute that names it.
+pub const PRIMITIVES: [&str; 3] = ["repeat", "sector", "pattern"];
+
+/// Every attribute a figure's group reads as a drawing primitive: the
+/// primitives, then the attributes that set them.
+pub const PRIMITIVE_ATTRIBUTES: [&str; 6] = ["repeat", "sector", "pattern", "step", "about", "pattern-transform"];
+
+/// Whether `value` is one input's name in braces, `{name}`, and nothing
+/// else.
+fn names_an_input(value: &str) -> bool {
+    let name = value.trim().strip_prefix('{').and_then(|v| v.strip_suffix('}'));
+    name.is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 ```
 
@@ -809,7 +882,10 @@ fn read_shape(node: Node, tag: &str) -> Result<Shape, ParseError> {
             rx: node.attribute("rx").map(|v| number(tag, "rx", v)).transpose()?,
         },
         "polyline" => Shape::Polyline {
-            points: read_points(tag, node.attribute("points").unwrap_or_default())?,
+            points: match node.attribute("points") {
+                Some(value) if names_an_input(value) => Vec::new(),
+                value => read_points(tag, value.unwrap_or_default())?,
+            },
         },
         "ellipse" => Shape::Ellipse { cx: required("cx")?, cy: required("cy")?, rx: required("rx")?, ry: required("ry")? },
         _ => Shape::Foreign(tag.to_string()),

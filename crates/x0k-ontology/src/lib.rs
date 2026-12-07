@@ -588,6 +588,7 @@ mod tests {
                 "x0kproposal:evidence",
                 "x0kproposal:ExecutionOutcome",
                 "x0kproposal:kind",
+                "x0kproposal:needs",
                 "x0kproposal:outcome-at",
                 "x0kproposal:outcome-authority",
                 "x0kproposal:outcome-detail",
@@ -596,6 +597,7 @@ mod tests {
                 "x0kproposal:outcome-proposal",
                 "x0kproposal:outcome-receipt",
                 "x0kproposal:outcome-seq",
+                "x0kproposal:outcome-writes",
                 "x0kproposal:Proposal",
                 "x0kproposal:proposed-at",
                 "x0kproposal:proposer",
@@ -730,14 +732,18 @@ mod tests {
         assert_eq!(
             settlement.terms,
             [
+                "x0ksettle:at",
                 "x0ksettle:authority",
+                "x0ksettle:detail",
                 "x0ksettle:entry",
                 "x0ksettle:grant",
                 "x0ksettle:kind",
+                "x0ksettle:outcome",
                 "x0ksettle:OwnerSettlement",
+                "x0ksettle:seq",
                 // `TERMS` is in constant-name order, not URI order, so the
-                // crosser lands between `OWNER_SETTLEMENT` and `SETTLER`
-                // rather than at the front.
+                // crosser lands between `SEQ` and `SETTLER` rather than at
+                // the front.
                 "x0krecord:settlement",
                 "x0ksettle:settler",
             ],

@@ -1231,6 +1231,26 @@ fn rebased(path: &str, from: &str, to: &str) -> Option<String> {
 }
 
 impl HtmlTextPolicy {
+    /// Parse one serialized HTML element into a [`CanonicalFragment`] for
+    /// incremental child-list insertion.
+    pub fn parse_fragment(self, html: &str) -> Option<CanonicalFragment> {
+        let dom = parse_body_fragment(html);
+        let root = dom
+            .document
+            .children
+            .borrow()
+            .iter()
+            .find(|node| matches!(&node.data, NodeData::Element { name, .. } if name.local.as_ref() == "html"))?
+            .clone();
+        let element = root
+            .children
+            .borrow()
+            .iter()
+            .find(|child| matches!(child.data, NodeData::Element { .. }))?
+            .clone();
+        fragment_tree(&element)
+    }
+
     /// How `after` differs from `before`, both serialized by this policy,
     /// when it differs only by a run of whole blocks; `None` otherwise.
     pub fn block_list_change(self, before: &str, after: &str) -> Option<CanonicalBlockListChange> {

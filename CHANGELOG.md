@@ -28,6 +28,78 @@ are exactly the crates whose numbers moved in it, and each heading names
 the number. Reading a crate's version as "how recent is this bundle" will
 mislead you — read the release it is listed under instead.
 
+## 0.7.0 — 2026-12-07
+
+On GitHub as
+[v0.7.0](https://github.com/0k-dot-computer/x0k-folio/releases/tag/v0.7.0):
+a binary per platform, `install.sh`, the source closure, and one
+`SHA256SUMS`.
+
+**Incremental indexing, multi-root ingest, and unified defect diagnostics.**
+`x0k-tangle index` now emits each document's BLAKE3 `digest` and git-or-mtime
+`changed_us` so downstream consumers can skip unchanged documents without
+walking full bodies. `x0k-folio-cli ingest` accepts repeatable `--root` flags
+across multiple corpus directories (staying backward-compatible with single-root
+manifests). Block-literal domain and range defects now format in the same voice
+as header defects — subject, prefixed property/class names, and `at file:line` —
+and projected GitHub release workflows populate release notes from the matching
+`## [<version>]` section of `CHANGELOG.md`.
+
+Seven crates move: `x0k-tangle` and `x0k-folio-cli` take `0.7.0`; `x0k-folio`
+moves to `0.6.0` and `x0k-icon` to `0.4.0` for additive struct fields;
+`x0k-fact-projection`, `x0k-ontology`, and `x0k-folio-ingest` take patch bumps.
+`x0k-sequence`, `x0k-syntax`, and `x0k-folio-dialog` are unchanged.
+
+### x0k-tangle 0.7.0
+
+- **`index` adds `digest` and `changed_us`.** Every indexed document carries
+  its BLAKE3 content digest and last-modified timestamp (from git history when
+  available, falling back to filesystem mtime).
+- **Release workflows read `CHANGELOG.md`.** Generated `.github/workflows/release.yml`
+  extracts the matching `## [<version>]` section from `CHANGELOG.md` and passes
+  it to `gh release create --notes-file`, falling back to `--generate-notes` only
+  when absent.
+- **Durable document-id guide.** `guides/INTEGRATING.md` documents the
+  `<prefix>:<class>/<slug>` rule: files move freely across directories while
+  keeping their id; changing a slug is a rename checked by `check --closed`.
+
+### x0k-folio-cli 0.7.0
+
+- **Repeatable `ingest --root`.** Pass `--root <dir>` multiple times to ingest
+  and cross-reference documents across several directories into one store.
+  Manifests record canonicalized `roots` while continuing to read v1
+  single-root manifests; multi-root paths are disambiguated with their root
+  prefix.
+
+### x0k-folio 0.6.0
+
+- **Unified block-literal defect voice.** Domain and range defects on inline
+  block literals now match header defect formatting (subject, prefixed term and
+  class names, and `at file:line`).
+- **Source ordering and HTML helpers.** `InlineEntity` gains `ordinal: usize`
+  with `SOURCE_ORDINAL`, `colophon::first_h1` extracts a body's leading H1, and
+  `html_canonical` adds `parse_fragment`.
+
+### x0k-icon 0.4.0
+
+- Adds `non_scaling_stroke`, `primitive`, `figure_draws_with`, `Children`,
+  `Operate`, `PRIMITIVES`, `PRIMITIVE_ATTRIBUTES`, `INK_PAINTS`, and
+  `CURRENT_COLOUR`.
+
+### x0k-fact-projection 0.3.1
+
+- Adds `PATHS` and `TEXT_STATEMENTS` constants.
+
+### x0k-ontology 0.3.4
+
+- Adds proposal, settlement, and document vocabulary terms with no removals.
+
+### x0k-folio-ingest 0.3.1
+
+- Adds bounded slot/deadline backpressure in the delivery loop.
+
+- The guide's release examples name v0.7.0.
+
 ## 0.6.0 — 2026-11-02
 
 On GitHub as

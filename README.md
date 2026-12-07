@@ -195,6 +195,11 @@ decision:retry-budget a x0k:Decision ;
 ```
 ````
 
+The header's subject (`decision:retry-budget`) is the document's durable id,
+written by you rather than derived from the file path or title. Choose each
+slug once: moving or renaming the file keeps the id, while changing the slug
+is a rename that every edge pointing to it must follow.
+
 `x0k-tangle check docs --closed` fails when an edge names an id that nothing in
 the folder carries, such as after a rename nobody finished. `x0k-folio-cli
 ingest`, then `query --named status`, lists every document's status, and

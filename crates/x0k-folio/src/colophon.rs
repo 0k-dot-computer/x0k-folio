@@ -783,6 +783,29 @@ pub fn replace_body(content: &str, body: &str) -> String {
     }
 }
 
+/// The body's level-one heading within its first 40 lines: a markdown
+/// `# Heading` line with the `# ` stripped, or, for a body that carries its
+/// heading as a tag (`x0k:bodyFormat "html"`), the text of an `<h1>`.
+/// `None` when the body has neither there.
+pub fn first_h1(body: &str) -> Option<String> {
+    for line in body.lines().take(40) {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let label = rest.trim().to_string();
+            if !label.is_empty() {
+                return Some(label);
+            }
+        }
+        if let Some(open) = trimmed.find("<h1") {
+            let text = trimmed[open..].split_once('>').and_then(|(_, rest)| rest.split_once("</h1>")).map(|(text, _)| text.trim());
+            if let Some(text) = text.filter(|text| !text.is_empty() && !text.contains('<')) {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Parse a block's Turtle with `prefixes` predeclared and `<>` bound to the
 /// document. `first_line` is the file line of the block's first Turtle line,
 /// so a syntax error names a line a person can open.

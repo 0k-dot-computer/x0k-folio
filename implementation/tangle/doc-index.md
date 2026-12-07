@@ -4,7 +4,7 @@
 ```turtle folio:document
 implementation:tangle\/doc-index a x0k:Implementation ;
     x0k:status "draft" ;
-    x0k:summary "The one-pass walk that emits a serializable index of a corpus — envelope fields, tangle target, mtime, and per-chunk coordinates — so a sidebar or a figure can render a chunk without re-parsing its document." ;
+    x0k:summary "The one-pass walk that emits a serializable index of a corpus — envelope fields, tangle target, mtime, a digest of the file's bytes, when it last changed, and per-chunk coordinates — so a sidebar or a figure can render a chunk without re-parsing its document, and a consumer can tell which documents changed." ;
     x0k:concerns "tangle", "index", "chunks", "source-refs", "authoring-ui", "figures" ;
     x0k:cites implementation:tangle\/parsing,
         implementation:tangle\/source-refs,
@@ -50,8 +50,10 @@ use crate::parser::parse_document;
 use crate::source_ref::{extract_symbol_in, list_symbols_in, SymbolLanguage};
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use x0k_folio::colophon::{
     find_header, header_literals, host_frontmatter, parse_envelope_in, parse_turtle,
     predeclared_prefixes, strip_header, turtle_name, FolioError,
@@ -67,6 +69,20 @@ a consumer distinguishes "owned chunk" from "from-chunk whose source could
 not be read" by presence rather than by empty strings. `modified_us` is the
 sidebar's recency key; `body_format` is the flag the authoring UI gates
 in-place editing on.
+
+`digest` is what a consumer that keeps its own copy of the index compares
+to find what changed: the BLAKE3 of the document file's bytes, in hex. The
+mtime cannot serve here. A fresh clone stamps every file with the time of
+its checkout, so a CI job that compares mtimes sees every document change on
+every run. The digest depends on the bytes alone: two runs over unchanged
+files agree on any clone or machine, and any edit to a file, in its header
+or its body, gives its entry a new digest. A consumer that draws one card
+per document matches cards by `id` and redraws the ones whose `digest`
+moved.
+
+`changed_us` is when the document last changed, the time a reader is shown,
+and `changed_from` names the clock it was read from. [When a document last
+changed](#when-a-document-last-changed) gives the rule.
 
 `title` and `summary` are the two strings a list row is built out of — the
 name of the entry and the line under it — so both are always present, empty
@@ -143,7 +159,28 @@ pub struct DocEntry {
     /// can't be read (the entry then sorts last in the recency order).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified_us: Option<u64>,
+    /// BLAKE3 of the document file's bytes, lowercase hex. Equal bytes give
+    /// an equal digest on any clone or machine; any edit changes it.
+    pub digest: String,
+    /// When the document last changed, in microseconds since the Unix epoch:
+    /// git's author time when git holds the file's bytes, else its mtime.
+    /// `None` only when neither can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_us: Option<u64>,
+    /// The clock `changed_us` was read from.
+    pub changed_from: ChangedFrom,
     pub chunks: Vec<ChunkSummary>,
+}
+
+/// The clock a document's `changed_us` was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangedFrom {
+    /// The author time of the newest commit touching the file, whose bytes
+    /// equal what that history holds.
+    Git,
+    /// The file's modification time on this machine.
+    Mtime,
 }
 ```
 
@@ -235,8 +272,151 @@ pub fn build_index(paths: &[PathBuf], workspace_root: &Path) -> Result<DocIndex>
         }
     }
 
+    let committed = committed_times(workspace_root, &docs);
+    for doc in &mut docs {
+        if let Some(&author_us) = committed.get(&slash_path(&doc.path)) {
+            doc.changed_us = Some(author_us);
+            doc.changed_from = ChangedFrom::Git;
+        }
+    }
+
     docs.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(DocIndex { docs })
+}
+```
+
+## When a document last changed
+
+A document's change time has to mean the same thing on every machine that
+indexes it, and it must not wait for a commit. The mtime is local: a clone
+or a pull writes each file with the time it reached that disk, so two
+checkouts of one commit disagree, and a CI job sees every document change on
+every run. Git's author time is shared by every clone, but only describes
+the bytes git holds. So each clock is used where it tells the truth:
+
+- **Git**, when the file is tracked and its bytes equal what `HEAD` holds:
+  the author time of the newest commit that touched it. Author time and not
+  commit time, because a rebase or a cherry-pick keeps the moment the change
+  was made.
+- **The mtime**, when the file is untracked, differs from `HEAD`, or no
+  repository or no `git` is reachable. An edit nobody has committed counts
+  at once, on the machine where it was made.
+
+A store that keeps a document's own history of operations outranks both,
+because it records when each edit happened on whichever node made it and
+syncs that time with the edit. This tool reads files and has no store, so
+the two clocks above are the whole rule here.
+
+The walk asks git three questions in `workspace_root`, every path answered
+relative to it: which tracked files differ from `HEAD`, which files are
+untracked, and, for the rest, the log newest first. A file takes the time
+of the first commit the log names it in, and the log is read only until
+every indexed file has one, so the cost is the history back to the oldest
+last change among them. A file the log never names keeps its mtime. Every
+way git can fail (no repository, no commits, no binary) leaves every
+document on its mtime.
+
+<a name="chunk-committed-times"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#committed-times` · assembles [read-log](#chunk-read-log)</sub>
+
+```rust {#committed-times}
+/// The author time, in microseconds, of the newest commit touching each
+/// indexed file whose bytes equal `HEAD`'s, keyed by its `/`-separated path
+/// under `workspace_root`. Empty when git cannot answer there.
+fn committed_times(workspace_root: &Path, docs: &[DocEntry]) -> BTreeMap<String, u64> {
+    let mut times = BTreeMap::new();
+    let mut wanted: BTreeSet<String> = docs.iter().map(|d| slash_path(&d.path)).collect();
+    let (Some(modified), Some(untracked)) = (
+        git_paths(workspace_root, &["diff", "HEAD", "--name-only", "-z", "--no-renames", "--relative"]),
+        git_paths(workspace_root, &["ls-files", "-z", "--others", "--exclude-standard"]),
+    ) else {
+        tracing::debug!(root = %workspace_root.display(), "index.changed.git_unavailable");
+        return times;
+    };
+    for path in modified.iter().chain(&untracked) {
+        wanted.remove(path);
+    }
+    if wanted.is_empty() {
+        return times;
+    }
+    let Ok(mut log) = git(workspace_root)
+        .args(["log", "--format=format:%x01%at", "-z", "--name-only", "--no-renames", "--relative"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return times;
+    };
+    let Some(stdout) = log.stdout.take() else {
+        return times;
+    };
+    <<read-log>>
+    let _ = log.kill();
+    let _ = log.wait();
+    times
+}
+```
+
+With `-z`, each commit is a `\x01` and its author time, a newline, then the
+paths it touched, each ended by a NUL, with an empty field before the next
+commit. A path is claimed by the first commit that names it.
+
+<a name="chunk-read-log"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#read-log`</sub>
+
+```rust {#read-log}
+let mut author_us = None;
+for field in BufReader::new(stdout).split(0) {
+    let Ok(field) = field else { break };
+    let field = String::from_utf8_lossy(&field);
+    let path = match field.strip_prefix('\u{1}') {
+        Some(rest) => {
+            let (seconds, first_path) = rest.split_once('\n').unwrap_or((rest, ""));
+            author_us = seconds.trim().parse::<u64>().ok().map(|s| s * 1_000_000);
+            first_path
+        }
+        None => field.as_ref(),
+    };
+    if let Some(author_us) = author_us {
+        if wanted.remove(path) {
+            times.insert(path.to_string(), author_us);
+        }
+    }
+    if wanted.is_empty() {
+        break;
+    }
+}
+```
+
+<a name="chunk-git-helpers"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#git-helpers`</sub>
+
+```rust {#git-helpers}
+/// The NUL-separated paths `git <args>` prints in `dir`, or `None` when git
+/// cannot be run there or refuses.
+fn git_paths(dir: &Path, args: &[&str]) -> Option<BTreeSet<String>> {
+    let out = git(dir).args(args).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| {
+        out.stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect()
+    })
+}
+
+/// `git`, run in `dir`: the one place the index reads version control.
+fn git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(dir);
+    command
+}
+
+/// A path as git prints it: its components joined by `/`.
+fn slash_path(path: &str) -> String {
+    Path::new(path)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 ```
 
@@ -383,6 +563,10 @@ fn index_file(path: &Path, workspace_root: &Path, model: &OntologyModel) -> Resu
         tangle_crate: parsed.tangle_crate,
         tangle_root: parsed.tangle_root.map(|p| p.display().to_string()),
         modified_us,
+        digest: blake3::hash(content.as_bytes()).to_hex().to_string(),
+        // The walk moves this to git's time when git holds these bytes.
+        changed_us: modified_us,
+        changed_from: ChangedFrom::Mtime,
         chunks,
     }))
 }
@@ -850,13 +1034,24 @@ The properties test reads a header's literals into the index row: tool
 terms beside vocabulary terms, numbers and `rdf:JSON` as the text written,
 and a refused header still listing what it says.
 
-The last three tests each write a source file and a document into a fresh
+Three tests each write a source file and a document into a fresh
 temp directory. The first asserts the carried example: source coordinates on
 `verdict`, a chunk-relative span map on `shelf`. The second is the same
 example in JavaScript, and it is the one that pins the fence-language
 dispatch — under the Rust grammar its class matches nothing and both
 coordinates come back empty. The third is a `toml` chunk: no grammar, no
 coordinates, and an index that still builds.
+
+The digest test writes one document into two clones whose files carry
+different mtimes, as two checkouts at different times would, and asserts that
+their digests are equal. It then edits one byte of the body in a third clone
+and asserts that the digest changes.
+
+The change-time test commits two documents at a pinned author time, edits
+one of them, adds a third nobody commits, and stamps all three with one later
+mtime. Only the document git holds as it is takes the commit's time; the
+edited and the untracked one take the mtime, and so does a document in a
+directory that is no repository.
 
 <a name="chunk-tests"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#tests`</sub>
 
@@ -1277,12 +1472,116 @@ class Widget {
 
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn the_digest_follows_the_bytes_and_not_the_clock() {
+        let dir = std::env::temp_dir().join(format!(
+            "x0k-tangle-index-digest-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let doc = "# Card\n\n```turtle folio:document\ndesign:card a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\nBody.\n";
+        let digest_of = |clone: &str, text: &str, mtime_secs: u64| {
+            let root = dir.join(clone);
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("card.md");
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs))
+                .unwrap();
+            let index = build_index(&[path], &root).unwrap();
+            let entry = &index.docs[0];
+            (entry.digest.clone(), entry.modified_us)
+        };
+
+        // Two clones of one file, checked out at different times.
+        let (first, first_mtime) = digest_of("a", doc, 1_000);
+        let (second, second_mtime) = digest_of("b", doc, 2_000);
+        assert_ne!(first_mtime, second_mtime, "the clones differ in mtime");
+        assert_eq!(first, second, "equal bytes give equal digests");
+        assert_eq!(first, blake3::hash(doc.as_bytes()).to_hex().as_str());
+
+        // One byte of the body changes the digest.
+        let (edited, _) = digest_of("c", &doc.replace("Body.", "Body!"), 1_000);
+        assert_ne!(first, edited, "a changed byte gives a changed digest");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn git_time_wins_only_where_git_holds_the_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "x0k-tangle-index-changed-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        let doc = |name: &str| {
+            format!("# {name}\n\n```turtle folio:document\ndesign:{name} a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\nBody.\n")
+        };
+        let committed_secs: u64 = 1_000_000_000;
+        let mtime_secs: u64 = 2_000_000_000;
+        let git = |args: &[&str]| {
+            let out = super::git(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_AUTHOR_DATE", format!("@{committed_secs} +0000"))
+                .env("GIT_COMMITTER_DATE", format!("@{committed_secs} +0000"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        std::fs::write(repo.join("docs/clean.md"), doc("clean")).unwrap();
+        std::fs::write(repo.join("docs/dirty.md"), doc("dirty")).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(repo.join("docs/dirty.md"), doc("dirty").replace("Body.", "Edited.")).unwrap();
+        std::fs::write(repo.join("docs/untracked.md"), doc("untracked")).unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("loose.md"), doc("loose")).unwrap();
+        for path in ["docs/clean.md", "docs/dirty.md", "docs/untracked.md"].map(|p| repo.join(p))
+            .into_iter()
+            .chain([outside.join("loose.md")])
+        {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs))
+                .unwrap();
+        }
+
+        let changed = |root: &Path, id: &str| {
+            let index = build_index(&[root.to_path_buf()], root).unwrap();
+            let entry = index.docs.iter().find(|d| d.id == id).unwrap();
+            (entry.changed_from, entry.changed_us)
+        };
+        // A file git holds as it is: every clone agrees on the commit's time.
+        assert_eq!(changed(&repo, "x0k:design/clean"), (ChangedFrom::Git, Some(committed_secs * 1_000_000)));
+        // An uncommitted edit counts at once, by this machine's clock.
+        assert_eq!(changed(&repo, "x0k:design/dirty"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
+        assert_eq!(changed(&repo, "x0k:design/untracked"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
+        // No repository: the mtime is all there is.
+        assert_eq!(changed(&outside, "x0k:design/loose"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 ```
 
 ## The file
 
-<a name="chunk-root"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#root` · assembles [module-doc](#chunk-module-doc) · [doc-index](#chunk-doc-index) · [chunk-summary](#chunk-chunk-summary) · [build-index](#chunk-build-index) · [index-file](#chunk-index-file) · [build-span-map](#chunk-build-span-map) · [header-fields](#chunk-header-fields) · [header-properties](#chunk-header-properties) · [document-title](#chunk-document-title) · [first-level-one-heading](#chunk-first-level-one-heading) · [opening-heading](#chunk-opening-heading) · [first-html-h1](#chunk-first-html-h1) · [first-heading](#chunk-first-heading) · [title-disagreement](#chunk-title-disagreement) · [host-frontmatter-title](#chunk-host-frontmatter-title) · [unquote-scalar](#chunk-unquote-scalar) · [tests](#chunk-tests)</sub>
+<a name="chunk-root"></a><sub>[`src/index.rs`](../../crates/x0k-tangle/src/index.rs) · `#root` · assembles [module-doc](#chunk-module-doc) · [doc-index](#chunk-doc-index) · [chunk-summary](#chunk-chunk-summary) · [build-index](#chunk-build-index) · [committed-times](#chunk-committed-times) · [git-helpers](#chunk-git-helpers) · [index-file](#chunk-index-file) · [build-span-map](#chunk-build-span-map) · [header-fields](#chunk-header-fields) · [header-properties](#chunk-header-properties) · [document-title](#chunk-document-title) · [first-level-one-heading](#chunk-first-level-one-heading) · [opening-heading](#chunk-opening-heading) · [first-html-h1](#chunk-first-html-h1) · [first-heading](#chunk-first-heading) · [title-disagreement](#chunk-title-disagreement) · [host-frontmatter-title](#chunk-host-frontmatter-title) · [unquote-scalar](#chunk-unquote-scalar) · [tests](#chunk-tests)</sub>
 
 ```rust {#root}
 <<module-doc>>
@@ -1292,6 +1591,10 @@ class Widget {
 <<chunk-summary>>
 
 <<build-index>>
+
+<<committed-times>>
+
+<<git-helpers>>
 
 <<index-file>>
 

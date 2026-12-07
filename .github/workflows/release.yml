@@ -111,6 +111,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            VERSION="${TAG#v}"
+            NOTES=$(mktemp)
+            trap 'rm -f "$NOTES"' EXIT
+            if [ -f CHANGELOG.md ]; then
+              awk -v v="$VERSION" '
+                index($0, "## [" v "]") == 1 || index($0, "## " v " ") == 1 || $0 == "## " v { in_section=1; next }
+                in_section && /^## / { exit }
+                in_section { print }
+              ' CHANGELOG.md > "$NOTES"
+            fi
+            if grep -q '[^[:space:]]' "$NOTES" 2>/dev/null; then
+              gh release create "$TAG" --title "$TAG" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes
+            fi
+          fi
           gh release upload "$TAG" dist/* --clobber

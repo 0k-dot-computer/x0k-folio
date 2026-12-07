@@ -236,6 +236,41 @@ async fn timed_out_backend_stays_pending_while_next_source_reaches_healthy_sink(
     }
 }
 #[tokio::test]
+async fn a_direct_sink_call_after_an_overrun_delivery_waits_for_the_held_write() {
+    struct Overrun { view: MemorySink, order: Arc<Mutex<Vec<String>>>, first: AtomicBool }
+    impl FactSink for Overrun {
+        fn replace(&mut self, entity:&str,facts:&[FactEntry],cause:&str)->Result<usize> {
+            // The first write outlasts the grace below ten times over.
+            if self.first.swap(false,Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_secs(1)); }
+            self.order.lock().unwrap().push(entity.to_string());
+            self.view.replace(entity,facts,cause)
+        }
+        fn retract(&mut self,facts:&[FactEntry],cause:&str)->Result<usize> { self.view.retract(facts,cause) }
+        fn retains_history(&self)->bool { false }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let state_path = scratch.path().join("state");
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let backends = Mutex::new(vec![
+        Backend::new("slow",Overrun {view:MemorySink::default(),order:order.clone(),first:AtomicBool::new(true)})
+            .with_delivery_grace(std::time::Duration::from_millis(100)),
+    ]);
+    let path=root.path().join("a.txt"); std::fs::write(&path,"urn:a=A").unwrap();
+    lifecycle::apply_path_change(&Lines,&path,&state_path,&backends).await.unwrap();
+    let abandoned = x0k_folio_ingest::checkpoint::load_state(&state_path).unwrap();
+    assert!(abandoned.files.values().all(|file| !file.acked_by.contains("slow")),
+        "the delivery gave up on the overrun write");
+    let direct = FactEntry {entity:"urn:direct".into(),predicate:"urn:label".into(),
+        value:FactValue::Text("D".into()),cause:Some("direct".into())};
+    // A direct sink call blocks its thread, so it runs off the runtime's.
+    let applied = tokio::task::spawn_blocking(move ||
+        backends.lock().unwrap()[0].sink_mut().replace("urn:direct",&[direct],"direct")).await.unwrap();
+    assert_eq!(applied.map_err(|error| error.to_string()),Ok(1));
+    assert_eq!(*order.lock().unwrap(),vec!["urn:a".to_string(),"urn:direct".to_string()],
+        "the held write ran first");
+}
+#[tokio::test]
 async fn a_backend_slower_than_any_grace_still_acknowledges_every_source_when_waiting() {
     // The Backstage/jj ingest collapse, 2026-09-22: fifteen typed ADRs
     // ending with sixteen pending sources, acknowledged_sources 0 and an

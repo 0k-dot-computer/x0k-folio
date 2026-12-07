@@ -10,6 +10,22 @@
 <https://0k.computer/ontology#Affordance> <http://www.w3.org/2000/01/rdf-schema#label> "Affordance" .
 <https://0k.computer/ontology#Affordance> <http://www.w3.org/2004/02/skos/core#scopeNote> "A relational property between an actor and the system: what the coupled actor+system can accomplish through the system's real surfaces. Gibsonian; actor-relative; eval-verified." .
 <https://0k.computer/ontology#Affordance> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/entity> .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/2000/01/rdf-schema#comment> "Where a publication is published: a repository host such as GitHub, a package registry such as crates.io, a binary cache such as the nix cache, or one of x0k's own live and released channels. A publication states the channels it publishes to; a release channel is one, and a Publication meets its audience on it (publishedOn)." .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/software> .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/2000/01/rdf-schema#label> "Channel" .
+<https://0k.computer/ontology#Channel> <http://www.w3.org/2004/02/skos/core#scopeNote> "Bare channel means only this term; the word's other senses say what they are. The operator's out-of-band ssh-over-iroh path into a node is the recovery channel (its decision id stays debug-channel). An app's control service is the UI-control wire. The sync connection's latest-wins, expiring presence state travels on the ephemeral substream. A participant's in-flight gesture state is the awareness feed. Outside terms keep their qualifier: a Rust toolchain channel, a Slack channel, the seat mail channel, an mpsc channel." .
+<https://0k.computer/ontology#Channel> <https://0k.computer/ontology#decidedBy> <https://0k.computer/ontology#architecture/distribution-channels> .
+<https://0k.computer/ontology#Channel> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/entity> .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/2000/01/rdf-schema#comment> "One version of each document in a set: one frontier of each document, and the content digest of each artifact built from them with the digest of the tool that built it. Its digest is its body's; devices attest it with signed facts, and many attestations of one body are one edition. Editions of one set are ordered by domination of their frontiers. What a node runs, materializes or applies to git; a view reads the document as it is now. An attested cut on a live channel, a cell release on a released channel, an applied landed commit and a checkpoint are each an edition." .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/software> .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/2000/01/rdf-schema#label> "Edition" .
+<https://0k.computer/ontology#Edition> <http://www.w3.org/2004/02/skos/core#scopeNote> "Bare edition means only this term, in its book sense of a version of a published work. Outside terms keep their qualifier: a Rust edition (Cargo's language edition)." .
+<https://0k.computer/ontology#Edition> <https://0k.computer/ontology#decidedBy> <https://0k.computer/ontology#architecture/publication-editions> .
+<https://0k.computer/ontology#Edition> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/entity> .
 <https://0k.computer/ontology#Signifier> <http://purl.org/dc/terms/references> "Norman, D. (2013). The Design of Everyday Things, revised ed., preface." .
 <https://0k.computer/ontology#Signifier> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
 <https://0k.computer/ontology#Signifier> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
@@ -94,9 +110,17 @@
 <https://0k.computer/ontology#signifies> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/software> .
 <https://0k.computer/ontology#signifies> <http://www.w3.org/2000/01/rdf-schema#range> <https://0k.computer/ontology#Affordance> .
 <https://0k.computer/ontology#signifies> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/2000/01/rdf-schema#comment> "Affordance validatedBy: the validators that judge an affordance's claim and what suffices among them, authored as the validated_by field of the affordance block in its declaring design and projected by the corpus ingester as one record-valued fact. The value is the rule as a JSON tree: an object with any_of or all_of over a list whose items are validator entries or nested rules; each entry names its kind (test, eval, human_signal or outcome_metric) and what it refers to - a spec or proving chunk for a test, an eval, the owner for a human signal, or a metric with its threshold, window and re-check interval for an outcome metric - and may name the context it judges; an entry stating planned: true names a test not written yet, which is never judged and never counts as passing. The verification cell derives the claim's validation from it and never reads the design; an affordance with no validatedBy reads validation unknown, and an entry naming something nothing declares is a dangling_validator fault (verification-interface sections 6 and 7). It supersedes the affordance block's specs field; verifiedBy, which names only tests, is its predecessor." .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/2000/01/rdf-schema#domain> <https://0k.computer/ontology#Affordance> .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/software> .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/2000/01/rdf-schema#label> "validated by" .
+<https://0k.computer/ontology#validatedBy> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON> .
+<https://0k.computer/ontology#validatedBy> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#verifiedBy> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
 <https://0k.computer/ontology#verifiedBy> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
-<https://0k.computer/ontology#verifiedBy> <http://www.w3.org/2000/01/rdf-schema#comment> "What proves an affordance holds: an executable spec at any rung - a LiterateSpec the eval harness drives, or a chunk of an Implementation that tangles a test and declares proves= for it (the derived dual of proves). The admissible targets are a shape on software; the term itself has no range, because the two classes live in document and the constraint is contextual (vocabulary-shapes §3)." .
+<https://0k.computer/ontology#verifiedBy> <http://www.w3.org/2000/01/rdf-schema#comment> "What proves an affordance holds: an executable spec at any rung - a LiterateSpec the spec runner drives, or a chunk of an Implementation that tangles a test and declares proves= for it (the derived dual of proves). The admissible targets are a shape on software; the term itself has no range, because the two classes live in document and the constraint is contextual (vocabulary-shapes §3)." .
 <https://0k.computer/ontology#verifiedBy> <http://www.w3.org/2000/01/rdf-schema#domain> _:b0001n0000 .
 <https://0k.computer/ontology#verifiedBy> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/software> .
 <https://0k.computer/ontology#verifiedBy> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
@@ -105,7 +129,7 @@
 <https://0k.computer/ontology/software> <http://www.w3.org/2000/01/rdf-schema#label> "software" .
 <https://0k.computer/ontology/software> <http://www.w3.org/2002/07/owl#imports> <https://0k.computer/ontology/core> .
 <https://0k.computer/ontology/software> <http://www.w3.org/2002/07/owl#imports> <https://0k.computer/ontology/document> .
-<https://0k.computer/ontology/software> <http://www.w3.org/2002/07/owl#versionIRI> <https://0k.computer/ontology/software/0.6.0> .
+<https://0k.computer/ontology/software> <http://www.w3.org/2002/07/owl#versionIRI> <https://0k.computer/ontology/software/0.7.0> .
 _:b0000n0000 <http://www.w3.org/2002/07/owl#unionOf> _:b0000n0001 .
 _:b0000n0001 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> <https://0k.computer/ontology#Signifier> .
 _:b0000n0001 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:b0000n0002 .

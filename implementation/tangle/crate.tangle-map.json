@@ -1,6 +1,6 @@
 {
   "source": "implementation/tangle/crate.md",
-  "source_hash": "f1a726d9056914e6",
+  "source_hash": "0477e123e043998e",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -21,11 +21,11 @@
         },
         {
           "path": "crates/x0k-tangle/tests/cli_verdicts.rs",
-          "hash": "85515cfaf934438c"
+          "hash": "e3fb780af53ad908"
         },
         {
           "path": "crates/x0k-tangle/Cargo.toml",
-          "hash": "bd2f17aa24f5da84"
+          "hash": "4264ac3d7a19b933"
         }
       ]
     }

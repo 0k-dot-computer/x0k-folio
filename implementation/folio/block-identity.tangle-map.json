@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/block-identity.md",
-  "source_hash": "d2237a104148ff23",
+  "source_hash": "722a46f126264a79",
   "pipelines": [
     {
       "kind": "identity-tangle",

@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/inline-entities.md",
-  "source_hash": "a214b5efbd2d2265",
+  "source_hash": "c667ac5ca4b4b919",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/inline_entity.rs",
-          "hash": "fc49b90d3a982d15"
+          "hash": "9eaaa2f551dc8a11"
         }
       ]
     }

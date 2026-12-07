@@ -1,8 +1,8 @@
 {
   "schema": "x0k.provenance/v1",
   "publication_uri": "x0k:publication/x0k-folio",
-  "corpus_rev": "upvrvvtlwnvslzuxspkzznknwutlsqsm",
-  "corpus_commit": "8f15d61f2162399795998437d8b77d36deb1cc35",
+  "corpus_rev": "mlpoxwypwtnvnyzlzxwzqrxxpkowuqtx",
+  "corpus_commit": "e3eabda7ba0dc80913d38ab8b7de1076ce25f9bf",
   "path_map": {
     "background/event-graph-crdts.md": "corpora/x0k/wiki/event-graph-crdts.md",
     "background/literate-programming.md": "corpora/x0k/wiki/literate-programming.md",
@@ -208,11 +208,11 @@
     "crates/x0k-tangle/templates/publication/boot.js",
     "crates/x0k-tangle/templates/publication/index.html",
     "crates/x0k-tangle/tests/corpus_verbs.rs",
-    "crates/x0k-tangle/tests/gls_fold_demo.rs",
     "crates/x0k-tangle/tests/region_weave.rs",
+    "crates/x0k-tangle/tests/gls_fold_demo.rs",
     "crates/x0k-fact-projection/src/provenance.rs",
-    "crates/x0k-fact-projection/src/relation_graph.rs",
     "crates/x0k-fact-projection/src/source.rs",
+    "crates/x0k-fact-projection/src/relation_graph.rs",
     "crates/x0k-fact-projection/src/summary.rs"
   ],
   "severed": [
@@ -240,7 +240,7 @@
     "software"
   ],
   "modules_dir": "crates/x0k-ontology/ontology/modules",
-  "module_version": "0.6.0",
+  "module_version": "0.7.0",
   "module_version_source": "entry-point-crate",
   "proofs": {
     "x0k:test/x0k-icon/src/bind.rs::a_fifth_role_or_a_missing_scheme_does_not_read": "passed",
@@ -257,11 +257,16 @@
     "x0k:test/x0k-icon/src/emit.rs::the_tangle_icon_normalizes_to_the_designs_bytes": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_corner_past_the_safe_area_is_refused_by_rule_11": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_figure_admits_its_additions_and_an_icon_refuses_them": "passed",
+    "x0k:test/x0k-icon/src/validate.rs::a_figure_paints_the_colour_of_the_words_it_stands_among": "passed",
+    "x0k:test/x0k-icon/src/validate.rs::a_figure_paints_the_plate_inks_and_strokes_in_screen_pixels": "passed",
+    "x0k:test/x0k-icon/src/validate.rs::a_figures_group_applies_one_drawing_primitive_and_an_icon_none": "passed",
+    "x0k:test/x0k-icon/src/validate.rs::a_figures_polyline_takes_its_points_from_an_input_and_an_icons_none": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_flair_name_is_accepted_whatever_theme_it_names": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_literal_colour_is_refused_by_rule_5": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_page_over_budget_is_refused_by_rule_12": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_paint_inherited_from_a_group_counts_as_painted": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_second_icon_on_one_grid_is_refused_by_rule_15": "passed",
+    "x0k:test/x0k-icon/src/validate.rs::a_sector_dashes_its_outline_and_no_other_group_takes_a_dash": "passed",
     "x0k:test/x0k-icon/src/validate.rs::a_translation_moves_the_safe_area_check_with_its_subtree": "passed",
     "x0k:test/x0k-icon/src/validate.rs::each_rule_has_a_drawing_that_breaks_only_it": "passed",
     "x0k:test/x0k-icon/src/validate.rs::every_broken_rule_is_reported_in_one_pass": "passed",
@@ -333,8 +338,8 @@
   },
   "proofs_run": true,
   "prebuilt": {
-    "version": "0.6.0",
-    "tag": "v0.6.0",
+    "version": "0.7.0",
+    "tag": "v0.7.0",
     "targets": [
       "x86_64-unknown-linux-musl",
       "aarch64-unknown-linux-musl",
@@ -354,13 +359,13 @@
   "relicensed_from": {
     "note": "What each crate's manifest declared in the private source tree this projection was taken from. Historical record of the relicense act, not this repository's terms: those are `license_applied` above and the LICENSE-* files beside this record.",
     "declared": {
-      "x0k-fact-projection": "LicenseRef-Proprietary",
+      "x0k-fact-projection": "MIT",
       "x0k-folio": "LicenseRef-Proprietary",
       "x0k-folio-cli": "LicenseRef-Proprietary",
       "x0k-folio-dialog": "LicenseRef-Proprietary",
       "x0k-folio-ingest": "LicenseRef-Proprietary",
       "x0k-icon": "LicenseRef-Proprietary",
-      "x0k-ontology": "LicenseRef-Proprietary",
+      "x0k-ontology": "MIT",
       "x0k-sequence": "LicenseRef-Proprietary",
       "x0k-syntax": "LicenseRef-Proprietary",
       "x0k-tangle": "LicenseRef-Proprietary"

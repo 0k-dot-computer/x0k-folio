@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/document-source.md",
-  "source_hash": "5baf06de522cd849",
+  "source_hash": "704f593b225dcd77",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -13,7 +13,7 @@
         },
         {
           "path": "crates/x0k-folio-cli/src/source.rs",
-          "hash": "ac8bb76482e9a721"
+          "hash": "e89fd64b332c2f4d"
         }
       ]
     }

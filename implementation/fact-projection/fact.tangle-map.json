@@ -1,6 +1,6 @@
 {
   "source": "implementation/fact-projection/fact.md",
-  "source_hash": "931cf1ac7796e5a9",
+  "source_hash": "040fd02ab220746f",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-fact-projection/src/fact.rs",
-          "hash": "746fd07d36a7f720"
+          "hash": "d20e0a065c6bd4c8"
         }
       ]
     }

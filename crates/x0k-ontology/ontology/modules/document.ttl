@@ -81,7 +81,7 @@
 <https://0k.computer/ontology#Knowledge> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/entity> .
 <https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
 <https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
-<https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/2000/01/rdf-schema#comment> "An executable behavioral specification under x0k-eval/specs/. Drives a real actor through real surfaces to validate an affordance. Evidence attached to an affordance, not a decision; not a Grove DocType. Linked from a decision via verifiedBy when relevant." .
+<https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/2000/01/rdf-schema#comment> "An executable behavioral specification under proof/specs/scenarios/. Drives a real actor through real surfaces to validate an affordance. Evidence attached to an affordance, not a decision; not a Grove DocType. Linked from a decision via verifiedBy when relevant." .
 <https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#LiterateSpec> <http://www.w3.org/2000/01/rdf-schema#label> "Literate Spec" .
 <https://0k.computer/ontology#LiterateSpec> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/entity> .
@@ -142,6 +142,12 @@
 <https://0k.computer/ontology#bodyFormat> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#bodyFormat> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .
 <https://0k.computer/ontology#bodyFormat> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
+<https://0k.computer/ontology#buildsApart> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
+<https://0k.computer/ontology#buildsApart> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
+<https://0k.computer/ontology#buildsApart> <http://www.w3.org/2000/01/rdf-schema#comment> "A crate this Publication ships that the projected workspace leaves out of its default members: a plain cargo build or cargo test, which the projection's tools/ci runs, does not build it, and cargo build -p or --workspace does. For a crate that needs system libraries a plain runner lacks. Each target is a crate the publication's publishes names." .
+<https://0k.computer/ontology#buildsApart> <http://www.w3.org/2000/01/rdf-schema#domain> <https://0k.computer/ontology#Publication> .
+<https://0k.computer/ontology#buildsApart> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
+<https://0k.computer/ontology#buildsApart> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#carries> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
 <https://0k.computer/ontology#carries> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
 <https://0k.computer/ontology#carries> <http://www.w3.org/2000/01/rdf-schema#comment> "A collection-relative path, a file or a directory, that a publication ships as the collection holds it, at the same path: what its crates or documents read that is neither crate source nor a document, such as a vendored tree or test data. Multi-valued. A directory carries the files its version control tracks." .
@@ -267,7 +273,7 @@
 <https://0k.computer/ontology#folio/pipelines> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#folio/sourceDocument> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
 <https://0k.computer/ontology#folio/sourceDocument> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
-<https://0k.computer/ontology#folio/sourceDocument> <http://www.w3.org/2000/01/rdf-schema#comment> "The document a projected fact came out of. First of the `folio/` family, and the prefix is the point: these six say where a fact was READ FROM, not what the document means, and no envelope field is ever spelled this way. Keeping the two apart is what lets a reader hold one rule — an envelope field is `x0k:<field>` — and still have a name for provenance." .
+<https://0k.computer/ontology#folio/sourceDocument> <http://www.w3.org/2000/01/rdf-schema#comment> "The document a projected fact came out of. First of the `folio/` family, and the prefix is the point: these seven say where a fact was READ FROM, not what the document means, and no envelope field is ever spelled this way. Keeping the two apart is what lets a reader hold one rule — an envelope field is `x0k:<field>` — and still have a name for provenance." .
 <https://0k.computer/ontology#folio/sourceDocument> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#folio/sourceDocument> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#folio/sourceEnd> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
@@ -282,6 +288,12 @@
 <https://0k.computer/ontology#folio/sourceKind> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#folio/sourceKind> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .
 <https://0k.computer/ontology#folio/sourceKind> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
+<https://0k.computer/ontology#folio/sourceOrdinal> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
+<https://0k.computer/ontology#folio/sourceOrdinal> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
+<https://0k.computer/ontology#folio/sourceOrdinal> <http://www.w3.org/2000/01/rdf-schema#comment> "The place of an instance read from a document's body among that document's instances of its class, counted from 1 in the order the document first declares them; an id declared twice keeps its first place. The order is part of what a document says (a design argues its affordances in order) and a store answering by id keeps none; sourceStart orders the blocks too but moves with every edit above them." .
+<https://0k.computer/ontology#folio/sourceOrdinal> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
+<https://0k.computer/ontology#folio/sourceOrdinal> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#integer> .
+<https://0k.computer/ontology#folio/sourceOrdinal> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#folio/sourceOrigin> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
 <https://0k.computer/ontology#folio/sourceOrigin> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
 <https://0k.computer/ontology#folio/sourceOrigin> <http://www.w3.org/2000/01/rdf-schema#comment> "Where a selected vocabulary was chosen from: a directory path, 'shipped vocabulary', or 'document definitions only'. Recorded because the same collection means different things under different module sets, and a query that came back thin should be able to ask which vocabulary was in force." .
@@ -395,7 +407,7 @@
 <https://0k.computer/ontology#motivatedBy> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#overlay> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .
 <https://0k.computer/ontology#overlay> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
-<https://0k.computer/ontology#overlay> <http://www.w3.org/2000/01/rdf-schema#comment> "A projected-repo-relative path the publication owns by hand rather than by projection: the projector seeds the file once and never overwrites it. Multi-valued; the one channel for deliberate divergence." .
+<https://0k.computer/ontology#overlay> <http://www.w3.org/2000/01/rdf-schema#comment> "A projected-repo-relative path the publication owns by hand rather than by projection: the projector writes the file once and never overwrites it. Multi-valued; the one path for deliberate divergence." .
 <https://0k.computer/ontology#overlay> <http://www.w3.org/2000/01/rdf-schema#domain> <https://0k.computer/ontology#Publication> .
 <https://0k.computer/ontology#overlay> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#overlay> <http://www.w3.org/2000/01/rdf-schema#label> "overlay" .
@@ -534,8 +546,7 @@
 <https://0k.computer/ontology#resolution> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
 <https://0k.computer/ontology#resolves> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
 <https://0k.computer/ontology#resolves> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://0k.computer/ontology#Concept> .
-<https://0k.computer/ontology#resolves> <http://www.w3.org/2000/01/rdf-schema#comment> "A decision resolves an open question by settling its answer. Where the question lives inside another decision rather than as an OpenQuestion of its own, the edge names that decision. The resolution is recorded both on the decision (as the body of the answer) and on the question (status flips to 'resolved')." .
-<https://0k.computer/ontology#resolves> <http://www.w3.org/2000/01/rdf-schema#domain> <https://0k.computer/ontology#Decision> .
+<https://0k.computer/ontology#resolves> <http://www.w3.org/2000/01/rdf-schema#comment> "Resolves an open question by settling its answer. A decision resolves the question it decides; where the question lives inside another decision rather than as an OpenQuestion of its own, the edge names that decision. An intent resolves the open question its work settles, by its resolves link. The resolution is recorded both on what settles it and on the question (status flips to 'resolved')." .
 <https://0k.computer/ontology#resolves> <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> <https://0k.computer/ontology/document> .
 <https://0k.computer/ontology#resolves> <http://www.w3.org/2000/01/rdf-schema#range> _:b0005n0000 .
 <https://0k.computer/ontology#resolves> <https://0k.computer/ontology#termKind> <https://0k.computer/ontology#kind/relation> .
@@ -631,7 +642,7 @@
 <https://0k.computer/ontology/document> <http://www.w3.org/2000/01/rdf-schema#comment> "The document genus and its kinds — Decision and its subtypes, Knowledge and Wiki, Manuscript, LiterateSpec, OpenQuestion, Publication — with Artifact, what work produces and a document is one of, Actor and its kinds (Human, AIAgent), whom a publication is published for and an affordance is claimed for, the document-to-document edges, the header properties that stay inside the genus, and the folio: tool-configuration terms a header or a parameter panel carries." .
 <https://0k.computer/ontology/document> <http://www.w3.org/2000/01/rdf-schema#label> "document" .
 <https://0k.computer/ontology/document> <http://www.w3.org/2002/07/owl#imports> <https://0k.computer/ontology/core> .
-<https://0k.computer/ontology/document> <http://www.w3.org/2002/07/owl#versionIRI> <https://0k.computer/ontology/document/0.6.0> .
+<https://0k.computer/ontology/document> <http://www.w3.org/2002/07/owl#versionIRI> <https://0k.computer/ontology/document/0.7.0> .
 _:b0000n0000 <http://www.w3.org/2002/07/owl#unionOf> _:b0000n0001 .
 _:b0000n0001 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> <https://0k.computer/ontology#Decision> .
 _:b0000n0001 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:b0000n0002 .

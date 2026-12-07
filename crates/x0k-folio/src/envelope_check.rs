@@ -1253,7 +1253,12 @@ pub fn check_literal_fields(
             }
             if !vocabulary.admits_subject(property, &instance.concept) && reported.insert(property.as_str()) {
                 defects.push(DeclarationDefect::Instance {
-                    reason: format!("{property} does not accept {} at {}", instance.concept, instance.source),
+                    reason: format!(
+                        "`{subject}`: `{}` does not accept `{}` at {}",
+                        spell(property),
+                        spell(&instance.concept),
+                        instance.source
+                    ),
                 });
             }
             for datatype in vocabulary.contradicted(property, literal) {
@@ -1275,23 +1280,30 @@ mod tests {
     use super::*;
     use crate::colophon::parse_envelope;
 
-    /// A predicate this build is certain to accept: the first entry of
-    /// the compiled Decision-domain slice. Fixtures are built around it
-    /// rather than around a named term, so these tests measure the
-    /// checker and not the module selection — which is the one thing
-    /// that legitimately differs between the two builds this crate
-    /// lives in.
     fn shipped() -> OntologyModel {
         OntologyModel::shipped()
     }
 
+    /// A predicate this build is certain to accept from a design: the
+    /// first entry of the compiled Decision-domain slice whose domain
+    /// admits the class the check reads off a design header, and whose
+    /// range is open. Fixtures are built around it rather than around a
+    /// named term, so these tests measure the checker and not the module
+    /// selection — which is the one thing that legitimately differs
+    /// between the two builds this crate lives in.
     fn shipped_predicate() -> String {
-        let (_, camel) = shipped()
+        let model = shipped();
+        let vocabulary = Vocabulary::of(&model);
+        let design = doc("design:example", "").doc_type.class_iri();
+        model
             .decision_edge_predicates()
             .into_iter()
-            .next()
-            .expect("a build whose vocabulary declares no document edge ships no document module");
-        format!("x0k:{camel}")
+            .map(|(_, camel)| format!("x0k:{camel}"))
+            .find(|predicate| {
+                vocabulary.admits_subject(predicate, &design)
+                    && vocabulary.admitted.get(&vocabulary.expand(predicate)).is_none_or(|sides| sides.range.is_none())
+            })
+            .expect("a build whose vocabulary declares no document edge a design may state ships no document module")
     }
 
     fn envelope(content: &str) -> Colophon {
@@ -1921,7 +1933,7 @@ paper:pages a owl:DatatypeProperty ;
         let (_, declarations) = noted(&block, "paper:paper\\/report a paper:Paper");
         let reasons: Vec<String> = declarations.defects.iter().map(ToString::to_string).collect();
         assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("does not accept https://example.org/papers#Note"), "{reasons:?}");
+        assert!(reasons[0].contains("`paper:note/n`: `paper:reviewed` does not accept `paper:Note`"), "{reasons:?}");
         assert!(reasons[0].contains("alpha.md"), "the refusal names its block: {reasons:?}");
     }
 

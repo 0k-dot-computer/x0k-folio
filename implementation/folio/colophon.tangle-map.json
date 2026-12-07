@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/colophon.md",
-  "source_hash": "b12c87f3e025ee31",
+  "source_hash": "4cfc1b4630a4617e",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/colophon.rs",
-          "hash": "d156faf01caa4c2a"
+          "hash": "023d8505e50c0dcc"
         }
       ]
     }

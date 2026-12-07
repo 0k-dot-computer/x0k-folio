@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/document-vocabulary.md",
-  "source_hash": "9f3ee8d7e1403878",
+  "source_hash": "6ff98fc570450670",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/document_vocabulary.rs",
-          "hash": "97b2b0e84f87fcfd"
+          "hash": "71f50710be165a5a"
         }
       ]
     }

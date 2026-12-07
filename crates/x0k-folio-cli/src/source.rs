@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::io::Read;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use x0k_fact_projection::{envelope_predicates, FactEntry, FactValue};
 use x0k_folio::colophon::{
     find_header, parse_envelope_in, parse_turtle, predeclared_prefixes, FolioError, Literal, RDF_JSON,
@@ -33,7 +33,7 @@ struct Prepared {
 }
 
 pub struct FolioSource {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     fingerprint: String,
     namespaces: BTreeMap<String, String>,
     edge_predicates: BTreeMap<String, String>,
@@ -47,23 +47,38 @@ impl FolioSource {
     }
 
     pub fn prepare_with_provenance(root: &Path, base: OntologyModel, origin: &str) -> Result<Self> {
-        let root = root.canonicalize().context("open Folio collection")?;
-        let base_path = root.join(BASE_VOCABULARY_SOURCE);
+        Self::prepare_roots_with_provenance(&[root.to_path_buf()], base, origin)
+    }
+
+    pub fn prepare_roots_with_provenance(roots: &[PathBuf], base: OntologyModel, origin: &str) -> Result<Self> {
+        ensure!(!roots.is_empty(), "at least one Folio collection root is required");
+        let mut canonical = Vec::with_capacity(roots.len());
+        for root in roots {
+            let root = root.canonicalize().context("open Folio collection")?;
+            ensure!(root.is_dir(), "Folio collection root must be a directory: {}", root.display());
+            canonical.push(root);
+        }
+        canonical.sort();
+        canonical.dedup();
+        let base_path = canonical[0].join(BASE_VOCABULARY_SOURCE);
         if base_path.symlink_metadata().is_ok() {
             bail!("reserved vocabulary source collides with {}", base_path.display());
         }
         let mut contents = BTreeMap::new();
         let mut total = 0usize;
-        for entry in walkdir::WalkDir::new(&root).follow_links(false) {
-            let entry = entry.context("discover Folio collection")?;
-            if !entry.file_type().is_file() || !is_markdown(entry.path()) { continue; }
-            if contents.len() >= MAX_FILES { bail!("collection exceeds 100000 Markdown files"); }
-            let size = entry.metadata()?.len();
-            if size > MAX_FILE_BYTES { bail!("{} exceeds 16 MiB", entry.path().display()); }
-            let bytes = read_markdown(entry.path())?;
-            total += bytes.len();
-            if total > MAX_TOTAL_BYTES { bail!("collection exceeds 512 MiB"); }
-            contents.insert(entry.path().to_path_buf(), bytes);
+        for root in &canonical {
+            for entry in walkdir::WalkDir::new(root).follow_links(false) {
+                let entry = entry.context("discover Folio collection")?;
+                if !entry.file_type().is_file() || !is_markdown(entry.path()) { continue; }
+                if contents.contains_key(entry.path()) { continue; }
+                if contents.len() >= MAX_FILES { bail!("collection exceeds 100000 Markdown files"); }
+                let size = entry.metadata()?.len();
+                if size > MAX_FILE_BYTES { bail!("{} exceeds 16 MiB", entry.path().display()); }
+                let bytes = read_markdown(entry.path())?;
+                total += bytes.len();
+                if total > MAX_TOTAL_BYTES { bail!("collection exceeds 512 MiB"); }
+                contents.insert(entry.path().to_path_buf(), bytes);
+            }
         }
         let text: Vec<_> = contents.iter().filter_map(|(path, bytes)| {
             std::str::from_utf8(bytes).ok().filter(|body| claims_folio(body))
@@ -75,7 +90,7 @@ impl FolioSource {
         let fingerprint = vocabulary_fingerprint(&vocabulary.model);
         let namespaces = namespace_table(&vocabulary.model);
         let edge_predicates = edge_predicate_table(&vocabulary.model);
-        let mut source = Self { root, fingerprint, namespaces, edge_predicates, prepared: BTreeMap::new(), diagnostics: Vec::new(), base_bytes: None };
+        let mut source = Self { roots: canonical, fingerprint, namespaces, edge_predicates, prepared: BTreeMap::new(), diagnostics: Vec::new(), base_bytes: None };
         let mut instances = Vec::new();
         for (path, bytes) in &contents {
             let result = prepare_document(path, bytes, &vocabulary, &mut instances);
@@ -113,7 +128,7 @@ impl FolioSource {
         // Known cross-document ranges still require a consistent collection model.
         vocabulary::validate_relationships(&vocabulary.model, &instances)?;
         if !base.facts().is_empty() {
-            let (bytes, projection) = base_projection(&source.root, &base, origin)?;
+            let (bytes, projection) = base_projection(&source.roots, &base, origin)?;
             source.prepared.insert(base_path, Prepared {
                 raw_hash: blake3::hash(&bytes).to_hex().to_string(),
                 projection: Ok(Some(projection)),
@@ -125,9 +140,10 @@ impl FolioSource {
 
     pub fn vocabulary_source_count(&self) -> usize { usize::from(self.base_bytes.is_some()) }
     pub fn is_vocabulary_source(&self, path: &Path) -> bool {
-        path == self.root.join(BASE_VOCABULARY_SOURCE)
+        path == self.roots[0].join(BASE_VOCABULARY_SOURCE)
     }
-    pub fn root(&self) -> &Path { &self.root }
+    pub fn root(&self) -> &Path { &self.roots[0] }
+    pub fn roots(&self) -> &[PathBuf] { &self.roots }
     pub fn fingerprint(&self) -> &str { &self.fingerprint }
     pub fn namespaces(&self) -> &BTreeMap<String, String> { &self.namespaces }
     pub fn edge_predicates(&self) -> &BTreeMap<String, String> { &self.edge_predicates }
@@ -141,9 +157,19 @@ fn ontology_fact(fact: &x0k_ontology::concept_facts::OntologyFact) -> FactEntry 
     FactEntry::new(&fact.entity, &fact.predicate, value)
 }
 
-fn base_projection(root: &Path, base: &OntologyModel, origin: &str) -> Result<(Vec<u8>, DocumentProjection)> {
-    let path = root.join(BASE_VOCABULARY_SOURCE);
-    let identity = blake3::hash(root.to_string_lossy().as_bytes()).to_hex().to_string();
+fn base_projection(roots: &[PathBuf], base: &OntologyModel, origin: &str) -> Result<(Vec<u8>, DocumentProjection)> {
+    let path = roots[0].join(BASE_VOCABULARY_SOURCE);
+    let identity = if roots.len() == 1 {
+        blake3::hash(roots[0].to_string_lossy().as_bytes()).to_hex().to_string()
+    } else {
+        let mut hasher = blake3::Hasher::new();
+        for root in roots {
+            let text = root.to_string_lossy();
+            hasher.update(&(text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
+    };
     let uri = format!("urn:folio:base-vocabulary:{identity}");
     let ordered: std::collections::BTreeSet<_> = base.facts().iter().collect();
     let records: Vec<_> = ordered.iter().map(|fact| match &fact.value {
@@ -218,12 +244,12 @@ fn is_markdown(path: &Path) -> bool {
 }
 impl DocumentSource for FolioSource {
     fn discover(&self, root: &Path) -> Result<Vec<PathBuf>> {
-        if root.canonicalize()? != self.root { bail!("prepared source belongs to a different root"); }
+        if root.canonicalize()? != self.roots[0] { bail!("prepared source belongs to a different root"); }
         Ok(self.prepared.keys().cloned().collect())
     }
     fn accepts(&self, path: &Path) -> bool { is_markdown(path) }
     fn read(&self, path: &Path) -> Result<Vec<u8>> {
-        if path == self.root.join(BASE_VOCABULARY_SOURCE) {
+        if path == self.roots[0].join(BASE_VOCABULARY_SOURCE) {
             return self.base_bytes.clone().ok_or_else(|| anyhow!("no selected base vocabulary"));
         }
         read_markdown(path)
@@ -324,6 +350,8 @@ fn project_instance(instance: &DeclaredInstance, document: &str, model: &Ontolog
         facts.push(FactEntry::new(relation.subject, relation.predicate, FactValue::EntityRef(relation.object)));
     }
     source_facts(facts, &instance.iri, document, instance.source.bytes.clone(), model);
+    facts.push(FactEntry::new(&instance.iri, model.expand(x0k_folio::inline_entity::SOURCE_ORDINAL),
+        FactValue::UnsignedInt(instance.entity.ordinal as u128)));
     Ok(())
 }
 
@@ -641,6 +669,23 @@ p:cites a owl:ObjectProperty ; rdfs:domain p:Paper ; rdfs:range p:Paper ;
         assert!(facts.iter().any(|fact| fact.predicate.ends_with("folio/sourceDocument")
             && fact.value == FactValue::EntityRef(projection.uri.clone())));
         assert!(project(&source, &beta).batches.iter().any(|(entity, _)| entity == "https://example.test/paper#Paper"));
+    }
+
+    #[test]
+    fn an_instance_records_its_place_among_its_documents_instances() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("papers.md");
+        let body = format!("{}{}{}", definitions(), paper("zeta", None), paper("eta", None));
+        std::fs::write(&path, envelope("wiki:papers", &body)).unwrap();
+        let source = FolioSource::prepare(root.path(), OntologyModel::new([])).unwrap();
+        let projection = project(&source, &path);
+        let place = |name: &str| -> Vec<FactValue> {
+            let entity = format!("https://example.test/paper#paper/{name}");
+            projection.batches.iter().filter(|(id, _)| *id == entity).flat_map(|(_, facts)| facts)
+                .filter(|fact| fact.predicate.ends_with("folio/sourceOrdinal")).map(|fact| fact.value.clone()).collect()
+        };
+        assert_eq!(place("zeta"), [FactValue::UnsignedInt(1)], "the first declared is first, whatever its id");
+        assert_eq!(place("eta"), [FactValue::UnsignedInt(2)]);
     }
 
     #[test]

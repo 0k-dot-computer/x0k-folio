@@ -60,7 +60,7 @@ fixes all three before asking again.
 use std::fmt;
 use std::ops::Deref;
 
-use crate::parse::{Element, Grid, Icon, Paint, PathCommand, Role, Shape, Transform, COLOUR_ROLES};
+use crate::parse::{Element, Grid, Icon, Paint, PathCommand, Role, Shape, Transform, COLOUR_ROLES, CURRENT_COLOUR, INK_PAINTS, PRIMITIVES};
 ```
 
 ## The rules, as a type
@@ -219,10 +219,11 @@ A world draws some members larger than an icon, in this same language at
 the profile's **figure grade** (`x0k:design/icon-profile` § "The figure
 grade"): a landing queue as a whorl with its waiting changes entering it.
 The figure grade is the icon vocabulary with `ellipse`, a free `viewBox`,
-the three opacities, any dash pattern, and the theme colour roles among
-its paints. Its checker is the icon's walk with five rules relaxed: rule 2
-admits any `viewBox` with a width and a height, rule 3 admits `ellipse`,
-rule 4 admits the opacities, rule 5 admits the colour roles, and rule 8
+the three opacities, any dash pattern, and the theme colour roles, the
+plate inks and `currentColor` among its paints. Its checker is the icon's
+walk with five rules relaxed: rule 2 admits any `viewBox` with a width
+and a height, rule 3 admits `ellipse`, rule 4 admits the opacities, rule
+5 admits those paints, and rule 8
 admits any dash. Rules 7, 10, 11 and 12 are stated in grid units, so they
 do not apply on a free `viewBox`. Every other rule holds: one root, no
 text, no filter, no literal colour, no relative path command, no paper
@@ -469,7 +470,22 @@ impl Walk {
 
 The parser already sorted each element's attributes against its row, so
 rule 4 is a report of what it set aside. A figure admits the three
-opacities the parser set aside too, each a number from 0 to 1.
+opacities the parser set aside too, each a number from 0 to 1, and
+`vector-effect="non-scaling-stroke"`, its screen-pixel stroke unit, on any
+element but a plain group, which draws no stroke of its own.
+
+A figure's group may apply one drawing primitive (`icon/parse`; the
+contract is `entity-graph/engine/authored-marks`, "Drawing parameters"):
+the primitive's attribute and those that set it are admitted on a `g` that
+names exactly one primitive. Such a group draws outlines of its own, so it
+may carry the screen-pixel unit, and a group drawing a `sector` is painted by its own paints:
+it takes a `stroke-dasharray` as a drawn element does, which dashes the
+sector's own outline, and no other group takes one. A setting with no primitive, or a second
+primitive on one group, is refused by name. A `polyline` may take its
+whole `points` from one of the mark's inputs (`points="{sigil}"`), which
+the parser set aside under `points`; an icon refuses it by that name.
+Whether a value reads is the mark machinery's to say, since a value may
+name one of the mark's inputs.
 
 <a name="chunk-check-attributes"></a><sub>[`src/validate.rs`](../../crates/x0k-icon/src/validate.rs) · `#check-attributes`</sub>
 
@@ -477,11 +493,29 @@ opacities the parser set aside too, each a number from 0 to 1.
 impl Walk {
     fn attributes(&mut self, el: &Element, at: &ElementRef) {
         let figure = self.grade == Grade::Figure;
+        let primitives = el.primitive.iter().filter(|(name, _)| PRIMITIVES.contains(&name.as_str())).count();
+        let operated = figure && primitives == 1;
         for name in &el.unknown_attrs {
             if figure && el.opacity.written().iter().any(|(admitted, _)| admitted == name) {
                 continue;
             }
-            let detail = format!("`{name}` is not admitted on `{}`", el.tag());
+            if figure && name == "vector-effect" && el.non_scaling_stroke && (el.tag() != "g" || operated) {
+                continue;
+            }
+            if operated && name == "stroke-dasharray" && el.primitive.iter().any(|(written, _)| written == "sector") {
+                continue;
+            }
+            if operated && el.primitive.iter().any(|(written, _)| written == name) {
+                continue;
+            }
+            if figure && el.tag() == "polyline" && el.primitive.iter().any(|(written, _)| written == name) {
+                continue;
+            }
+            let detail = if figure && primitives > 1 && PRIMITIVES.contains(&name.as_str()) {
+                format!("`{name}`: a group applies one drawing primitive")
+            } else {
+                format!("`{name}` is not admitted on `{}`", el.tag())
+            };
             self.report(Rule::UnknownAttribute, at.clone(), detail);
         }
         for (name, value) in el.opacity.written() {
@@ -515,7 +549,11 @@ impl Walk {
                     self.report(Rule::LiteralPaint, at.clone(), detail);
                 }
                 (Some(Paint::Literal(value)), Grade::Figure) => {
-                    let detail = format!("{attr}=\"{value}\"; a figure paints ink, line, paper, accent, none or a theme colour role ({})", COLOUR_ROLES.join(", "));
+                    let detail = format!(
+                        "{attr}=\"{value}\"; a figure paints ink, line, paper, accent, none, a theme colour role ({}), a drawn mark's ink ({}) or {CURRENT_COLOUR}",
+                        COLOUR_ROLES.join(", "),
+                        INK_PAINTS.join(", ")
+                    );
                     self.report(Rule::LiteralPaint, at.clone(), detail);
                 }
                 _ => {}
@@ -790,6 +828,7 @@ impl Walk {
 fn is_painted(el: &Element, effective: &Inherited<'_>) -> bool {
     let visible = |paint: Option<&Paint>| matches!(paint, Some(Paint::Role(_) | Paint::Colour(_) | Paint::Literal(_)));
     match &el.shape {
+        Shape::Group if el.primitive.iter().any(|(name, _)| name == "sector") => visible(effective.fill) || visible(effective.stroke),
         Shape::Group | Shape::Foreign(_) => false,
         Shape::Line { .. } | Shape::Polyline { .. } => visible(effective.stroke),
         _ => visible(effective.fill) || visible(effective.stroke),
@@ -1007,6 +1046,81 @@ mod tests {
         assert_eq!(rules, vec![Rule::LiteralPaint], "a figure paints roles, never colours");
         let faded = figure.replace(r#"stroke-opacity="0.8""#, r#"stroke-opacity="2""#);
         assert!(validate_figure(parse(&faded).unwrap()).is_err(), "an opacity is from 0 to 1");
+    }
+
+    #[test]
+    fn a_figure_paints_the_plate_inks_and_strokes_in_screen_pixels() {
+        let figure = r#"<svg viewBox="-10 -10 20 20">
+  <circle cx="0" cy="0" r="8" fill="slate" stroke="plate" stroke-width="0.8" stroke-dasharray="2.5 2" vector-effect="non-scaling-stroke"/>
+  <rect x="-2" y="-2" width="4" height="4" fill="live" stroke="ink" stroke-width="0.8" vector-effect="non-scaling-stroke"/>
+</svg>"#;
+        let accepted = validate_figure(parse(figure).unwrap()).expect("the inks and the screen-pixel unit are a figure's");
+        let ring = &accepted.elements()[0];
+        assert_eq!((&ring.fill, &ring.stroke, ring.non_scaling_stroke), (&Some(Paint::Colour("slate")), &Some(Paint::Colour("plate")), true));
+        let as_icon: Vec<Rule> = validate(parse(figure).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+        assert!(as_icon.contains(&Rule::LiteralPaint) && as_icon.contains(&Rule::UnknownAttribute), "an icon paints four roles at its grid's widths: {as_icon:?}");
+        for refused in [
+            figure.replace("non-scaling-stroke\"/>\n  <rect", "none\"/>\n  <rect"),
+            r#"<svg viewBox="-10 -10 20 20"><g stroke="ink" vector-effect="non-scaling-stroke"><circle cx="0" cy="0" r="8"/></g></svg>"#.to_owned(),
+        ] {
+            let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+            assert_eq!(rules, vec![Rule::UnknownAttribute], "the unit is `non-scaling-stroke` on a drawn element: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_figure_paints_the_colour_of_the_words_it_stands_among() {
+        let figure = r#"<svg viewBox="-1 -1 2 2"><path d="M0 -0.5 L0.5 0.5 L-0.5 0.5 Z" fill="currentColor" stroke="currentColor" stroke-width="0.06"/></svg>"#;
+        let accepted = validate_figure(parse(figure).unwrap()).expect("currentColor is a figure's paint");
+        let star = &accepted.elements()[0];
+        assert_eq!((&star.fill, &star.stroke), (&Some(Paint::Colour(CURRENT_COLOUR)), &Some(Paint::Colour(CURRENT_COLOUR))));
+        let as_icon: Vec<Rule> = validate(parse(figure).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+        assert!(as_icon.contains(&Rule::LiteralPaint), "an icon paints its four roles: {as_icon:?}");
+    }
+
+    #[test]
+    fn a_figures_group_applies_one_drawing_primitive_and_an_icon_none() {
+        let figure = r#"<svg viewBox="-10 -10 20 20"><g repeat="36" step="rotate(10)" stroke="plate" stroke-width="0.8" vector-effect="non-scaling-stroke"><line x1="0" y1="-8" x2="0" y2="-9"/></g></svg>"#;
+        let accepted = validate_figure(parse(figure).unwrap()).expect("a group applies a primitive at the figure grade");
+        assert_eq!(accepted.elements()[0].primitive, [("repeat".to_owned(), "36".to_owned()), ("step".to_owned(), "rotate(10)".to_owned())]);
+        let as_icon: Vec<Defect> = validate(parse(figure).unwrap()).unwrap_err();
+        assert!(as_icon.iter().any(|d| d.rule == Rule::UnknownAttribute && d.detail.contains("`repeat`")), "an icon applies no primitive");
+        for refused in [
+            figure.replace(r#"repeat="36" "#, ""),
+            figure.replace(r#"repeat="36""#, r#"repeat="36" sector="4 8 0 90""#),
+        ] {
+            let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+            assert!(!rules.is_empty() && rules.iter().all(|r| *r == Rule::UnknownAttribute), "a setting needs its one primitive: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_sector_dashes_its_outline_and_no_other_group_takes_a_dash() {
+        let figure = r#"<svg viewBox="-10 -10 20 20"><g sector="4 8 0 90" stroke="plate" stroke-width="0.8" stroke-dasharray="2.5 2" vector-effect="non-scaling-stroke"/></svg>"#;
+        let accepted = validate_figure(parse(figure).unwrap()).expect("a group drawing a sector dashes the outline it draws");
+        assert_eq!(accepted.elements()[0].dasharray, Some(vec![2.5, 2.0]));
+        let drawn = r#"<line x1="0" y1="-8" x2="0" y2="-9"/></g></svg>"#;
+        for refused in [
+            figure.replace(r#"sector="4 8 0 90""#, r#"repeat="4""#).replace("/></svg>", &format!(">{drawn}")),
+            figure.replace(r#"sector="4 8 0 90" "#, "").replace("/></svg>", &format!(">{drawn}")),
+        ] {
+            let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+            assert!(rules.contains(&Rule::UnknownAttribute) && rules.iter().all(|r| *r == Rule::UnknownAttribute), "only a sector draws an outline of its own to dash: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_figures_polyline_takes_its_points_from_an_input_and_an_icons_none() {
+        let figure = r#"<svg viewBox="-1 -1 2 2"><polyline points="{sigil}" stroke="ink" stroke-width="1.04" vector-effect="non-scaling-stroke"/></svg>"#;
+        let accepted = validate_figure(parse(figure).unwrap()).expect("a figure's polyline reads its points from an input");
+        assert_eq!(accepted.elements()[0].primitive, [("points".to_owned(), "{sigil}".to_owned())]);
+        let icon = figure.replace(r#"viewBox="-1 -1 2 2""#, r#"viewBox="0 0 16 16""#).replace(r#" vector-effect="non-scaling-stroke""#, "");
+        let as_icon: Vec<Defect> = validate(parse(&icon).unwrap()).unwrap_err();
+        assert!(as_icon.iter().any(|d| d.rule == Rule::UnknownAttribute && d.detail.contains("`points`")), "an icon reads no input");
+        for refused in [r#"points="0,0 {sigil}""#, r#"points="{sigil} {tick}""#] {
+            assert!(parse(&figure.replace(r#"points="{sigil}""#, refused)).is_err(), "an input stands for the whole of `points`: {refused}");
+        }
+        assert!(parse(r#"<svg viewBox="-1 -1 2 2"><line x1="{a}" y1="0" x2="1" y2="1" stroke="ink"/></svg>"#).is_err(), "a line's ends are numbers");
     }
 }
 ```

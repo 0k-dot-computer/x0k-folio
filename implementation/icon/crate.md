@@ -101,8 +101,8 @@ pub(crate) mod fixtures;
 ```rust {#exports}
 pub use bind::{bind, bind_figure, BoundElement, BoundIcon, Palette, RoleBinding, Scheme};
 pub use emit::{figure_elements, figure_svg, files, inline_svg, normalized, sprite, stem_of, svg, Label, SVG_NAMESPACE};
-pub use parse::{parse, Element, Grid, Icon, Opacity, Paint, ParseError, PathCommand, Role, Shape, Transform, COLOUR_ROLES};
-pub use path::{draws, figure_draws, Draw, FigureDraw, FigurePaint, FigureStroke, FillRule, Segment, StrokeSpec};
+pub use parse::{parse, Element, Grid, Icon, Opacity, Paint, ParseError, PathCommand, Role, Shape, Transform, COLOUR_ROLES, CURRENT_COLOUR, INK_PAINTS, PRIMITIVES, PRIMITIVE_ATTRIBUTES};
+pub use path::{draws, figure_draws, figure_draws_with, Children, Draw, Operate, FigureDraw, FigurePaint, FigureStroke, FillRule, Segment, StrokeSpec};
 pub use validate::{one_per_grid, validate, validate_figure, Accepted, Defect, ElementRef, Figure, Grade, Rule};
 ```
 

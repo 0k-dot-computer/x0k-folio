@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::collection::Vocabulary;
-use crate::region_repo::{project_publication_repo_in, released_crates_of, Proofs, RepoProjectOptions, RepoProjectReport};
+use crate::region_repo::{dead_links, project_publication_repo_in, released_crates_of, Proofs, RepoProjectOptions, RepoProjectReport};
 
 /// Options for a publish-repo run.
 #[derive(Debug, Clone, Default)]
@@ -174,6 +174,14 @@ pub fn publish_repo_with_index(
     let projection = project_publication_repo_in(
         region_doc, output_dir, workspace, &proj_opts, &Proofs::Cargo, vocabulary,
     )?;
+    let dead = dead_links(output_dir)?;
+    if !dead.is_empty() {
+        bail!(
+            "the projection holds {} relative link(s) to a file it does not carry, dead on any forge:\n  {}",
+            dead.len(),
+            dead.join("\n  ")
+        );
+    }
 
     // Ask the index before the minutes-long build: a run that cannot
     // tell what is already published should say so first. A publication
@@ -206,11 +214,11 @@ pub fn publish_repo_with_index(
     // when no crate ships.
     let target_dir = output_dir.join("target/publish");
     if report.cargo {
-        report.build_ok = cargo_in(output_dir, &target_dir, &["build", "--workspace"])?.0;
+        report.build_ok = cargo_in(output_dir, &target_dir, &["build"])?.0;
         if !report.build_ok {
             return Ok(report);
         }
-        report.test_ok = cargo_in(output_dir, &target_dir, &["test", "--workspace"])?.0;
+        report.test_ok = cargo_in(output_dir, &target_dir, &["test"])?.0;
         if !report.test_ok {
             return Ok(report);
         }
@@ -274,23 +282,30 @@ pub fn publish_repo_with_index(
 
 /// A vendored crate's manifest under `crates/<name>` (the projector's
 /// layout) or `<name>` (the layout before the relayout), whichever the
-/// tree actually holds.
+/// tree actually holds, or else the workspace member whose manifest
+/// names it: a crate nested inside another sits there.
 fn vendored_manifest(output_dir: &Path, krate: &str) -> Result<PathBuf> {
     let candidates = [
         output_dir.join("crates").join(krate).join("Cargo.toml"),
         output_dir.join(krate).join("Cargo.toml"),
     ];
-    candidates
-        .iter()
-        .find(|p| p.is_file())
-        .cloned()
-        .ok_or_else(|| {
-            anyhow!(
-                "no vendored manifest for crate {krate}: looked at {} and {}",
-                candidates[0].display(),
-                candidates[1].display()
-            )
-        })
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        return Ok(found.clone());
+    }
+    let manifest = |path: &Path| std::fs::read_to_string(path).ok()?.parse::<toml_edit::DocumentMut>().ok();
+    let names = |path: &Path| manifest(path).and_then(|doc| doc["package"]["name"].as_str().map(str::to_string));
+    let members: Vec<PathBuf> = manifest(&output_dir.join("Cargo.toml"))
+        .and_then(|doc| doc["workspace"]["members"].as_array()
+            .map(|members| members.iter().filter_map(|m| m.as_str()).map(|m| output_dir.join(m).join("Cargo.toml")).collect()))
+        .unwrap_or_default();
+    members.into_iter().find(|path| names(path).as_deref() == Some(krate)).ok_or_else(|| {
+        anyhow!(
+            "no vendored manifest for crate {krate}: looked at {}, {} and the workspace members of {}",
+            candidates[0].display(),
+            candidates[1].display(),
+            output_dir.join("Cargo.toml").display()
+        )
+    })
 }
 
 /// Topological publish order (dependencies first) over the projected
@@ -976,6 +991,16 @@ mod tests {
         write_crate_at(tmp.path(), "top", &["leaf"]);
         let order = publish_order(tmp.path(), &["top".to_string(), "leaf".to_string()]).unwrap();
         assert_eq!(order, vec!["leaf".to_string(), "top".to_string()]);
+    }
+
+    #[test]
+    fn a_nested_crate_is_found_as_the_workspace_member_naming_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nested = tmp.path().join("crates/plugin/probe-app");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(tmp.path().join("Cargo.toml"), "[workspace]\nmembers = [\"crates/plugin/probe-app\"]\n").unwrap();
+        assert_eq!(vendored_manifest(tmp.path(), "probe").unwrap(), nested.join("Cargo.toml"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "source": "implementation/tangle/identity-pipeline.md",
-  "source_hash": "e4f73ce9472582e1",
+  "source_hash": "1de706975ae42fb7",
   "pipelines": [
     {
       "kind": "identity-tangle",

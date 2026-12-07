@@ -1,12 +1,16 @@
 {
   "source": "implementation/tangle/region-repo.md",
-  "source_hash": "b8dd7f6ff7f61bed",
+  "source_hash": "aa2f6247cfdfdc7c",
   "pipelines": [
     {
       "kind": "identity-tangle",
       "input_hashes": {},
       "config_hash": "40c6dd6c36334d6e",
       "outputs": [
+        {
+          "path": "crates/x0k-tangle/src/region_repo/crate_layout.rs",
+          "hash": "b5e35ea148ca8541"
+        },
         {
           "path": "crates/x0k-tangle/src/region_repo/dependency_closure.rs",
           "hash": "23f6b41254ff27f2"
@@ -16,16 +20,24 @@
           "hash": "38aba7503d29c6db"
         },
         {
+          "path": "crates/x0k-tangle/src/region_repo/release_workflow.rs",
+          "hash": "4b9f420cdbe5bde6"
+        },
+        {
           "path": "crates/x0k-tangle/templates/mkdocs_folio.py",
           "hash": "79fe21e3389f5d7a"
         },
         {
           "path": "crates/x0k-tangle/tests/region_repo_modules.rs",
-          "hash": "85fd91fe729363bd"
+          "hash": "8f67629a6fe01ab0"
         },
         {
           "path": "crates/x0k-tangle/src/region_repo.rs",
-          "hash": "b75c5853588fdfcf"
+          "hash": "9e644753159fba76"
+        },
+        {
+          "path": "crates/x0k-tangle/src/region_repo/projected_links.rs",
+          "hash": "2002e0bca836ec9b"
         }
       ]
     }

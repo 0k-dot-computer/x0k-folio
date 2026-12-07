@@ -231,6 +231,111 @@ fn a_figure_admits_its_additions_and_an_icon_refuses_them() {
 
 </details>
 
+<details><summary><code>a_figure_paints_the_plate_inks_and_strokes_in_screen_pixels</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/icon/validate.md#chunk-tests">#tests</a> in The checker</summary>
+
+```rust
+#[test]
+fn a_figure_paints_the_plate_inks_and_strokes_in_screen_pixels() {
+    let figure = r#"<svg viewBox="-10 -10 20 20">
+<circle cx="0" cy="0" r="8" fill="slate" stroke="plate" stroke-width="0.8" stroke-dasharray="2.5 2" vector-effect="non-scaling-stroke"/>
+<rect x="-2" y="-2" width="4" height="4" fill="live" stroke="ink" stroke-width="0.8" vector-effect="non-scaling-stroke"/>
+</svg>"#;
+    let accepted = validate_figure(parse(figure).unwrap()).expect("the inks and the screen-pixel unit are a figure's");
+    let ring = &accepted.elements()[0];
+    assert_eq!((&ring.fill, &ring.stroke, ring.non_scaling_stroke), (&Some(Paint::Colour("slate")), &Some(Paint::Colour("plate")), true));
+    let as_icon: Vec<Rule> = validate(parse(figure).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+    assert!(as_icon.contains(&Rule::LiteralPaint) && as_icon.contains(&Rule::UnknownAttribute), "an icon paints four roles at its grid's widths: {as_icon:?}");
+    for refused in [
+        figure.replace("non-scaling-stroke\"/>\n  <rect", "none\"/>\n  <rect"),
+        r#"<svg viewBox="-10 -10 20 20"><g stroke="ink" vector-effect="non-scaling-stroke"><circle cx="0" cy="0" r="8"/></g></svg>"#.to_owned(),
+    ] {
+        let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+        assert_eq!(rules, vec![Rule::UnknownAttribute], "the unit is `non-scaling-stroke` on a drawn element: {refused}");
+    }
+}
+```
+
+</details>
+
+<details><summary><code>a_figure_paints_the_colour_of_the_words_it_stands_among</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/icon/validate.md#chunk-tests">#tests</a> in The checker</summary>
+
+```rust
+#[test]
+fn a_figure_paints_the_colour_of_the_words_it_stands_among() {
+    let figure = r#"<svg viewBox="-1 -1 2 2"><path d="M0 -0.5 L0.5 0.5 L-0.5 0.5 Z" fill="currentColor" stroke="currentColor" stroke-width="0.06"/></svg>"#;
+    let accepted = validate_figure(parse(figure).unwrap()).expect("currentColor is a figure's paint");
+    let star = &accepted.elements()[0];
+    assert_eq!((&star.fill, &star.stroke), (&Some(Paint::Colour(CURRENT_COLOUR)), &Some(Paint::Colour(CURRENT_COLOUR))));
+    let as_icon: Vec<Rule> = validate(parse(figure).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+    assert!(as_icon.contains(&Rule::LiteralPaint), "an icon paints its four roles: {as_icon:?}");
+}
+```
+
+</details>
+
+<details><summary><code>a_figures_group_applies_one_drawing_primitive_and_an_icon_none</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/icon/validate.md#chunk-tests">#tests</a> in The checker</summary>
+
+```rust
+#[test]
+fn a_figures_group_applies_one_drawing_primitive_and_an_icon_none() {
+    let figure = r#"<svg viewBox="-10 -10 20 20"><g repeat="36" step="rotate(10)" stroke="plate" stroke-width="0.8" vector-effect="non-scaling-stroke"><line x1="0" y1="-8" x2="0" y2="-9"/></g></svg>"#;
+    let accepted = validate_figure(parse(figure).unwrap()).expect("a group applies a primitive at the figure grade");
+    assert_eq!(accepted.elements()[0].primitive, [("repeat".to_owned(), "36".to_owned()), ("step".to_owned(), "rotate(10)".to_owned())]);
+    let as_icon: Vec<Defect> = validate(parse(figure).unwrap()).unwrap_err();
+    assert!(as_icon.iter().any(|d| d.rule == Rule::UnknownAttribute && d.detail.contains("`repeat`")), "an icon applies no primitive");
+    for refused in [
+        figure.replace(r#"repeat="36" "#, ""),
+        figure.replace(r#"repeat="36""#, r#"repeat="36" sector="4 8 0 90""#),
+    ] {
+        let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+        assert!(!rules.is_empty() && rules.iter().all(|r| *r == Rule::UnknownAttribute), "a setting needs its one primitive: {refused}");
+    }
+}
+```
+
+</details>
+
+<details><summary><code>a_sector_dashes_its_outline_and_no_other_group_takes_a_dash</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/icon/validate.md#chunk-tests">#tests</a> in The checker</summary>
+
+```rust
+#[test]
+fn a_sector_dashes_its_outline_and_no_other_group_takes_a_dash() {
+    let figure = r#"<svg viewBox="-10 -10 20 20"><g sector="4 8 0 90" stroke="plate" stroke-width="0.8" stroke-dasharray="2.5 2" vector-effect="non-scaling-stroke"/></svg>"#;
+    let accepted = validate_figure(parse(figure).unwrap()).expect("a group drawing a sector dashes the outline it draws");
+    assert_eq!(accepted.elements()[0].dasharray, Some(vec![2.5, 2.0]));
+    let drawn = r#"<line x1="0" y1="-8" x2="0" y2="-9"/></g></svg>"#;
+    for refused in [
+        figure.replace(r#"sector="4 8 0 90""#, r#"repeat="4""#).replace("/></svg>", &format!(">{drawn}")),
+        figure.replace(r#"sector="4 8 0 90" "#, "").replace("/></svg>", &format!(">{drawn}")),
+    ] {
+        let rules: Vec<Rule> = validate_figure(parse(&refused).unwrap()).unwrap_err().into_iter().map(|d| d.rule).collect();
+        assert!(rules.contains(&Rule::UnknownAttribute) && rules.iter().all(|r| *r == Rule::UnknownAttribute), "only a sector draws an outline of its own to dash: {refused}");
+    }
+}
+```
+
+</details>
+
+<details><summary><code>a_figures_polyline_takes_its_points_from_an_input_and_an_icons_none</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/icon/validate.md#chunk-tests">#tests</a> in The checker</summary>
+
+```rust
+#[test]
+fn a_figures_polyline_takes_its_points_from_an_input_and_an_icons_none() {
+    let figure = r#"<svg viewBox="-1 -1 2 2"><polyline points="{sigil}" stroke="ink" stroke-width="1.04" vector-effect="non-scaling-stroke"/></svg>"#;
+    let accepted = validate_figure(parse(figure).unwrap()).expect("a figure's polyline reads its points from an input");
+    assert_eq!(accepted.elements()[0].primitive, [("points".to_owned(), "{sigil}".to_owned())]);
+    let icon = figure.replace(r#"viewBox="-1 -1 2 2""#, r#"viewBox="0 0 16 16""#).replace(r#" vector-effect="non-scaling-stroke""#, "");
+    let as_icon: Vec<Defect> = validate(parse(&icon).unwrap()).unwrap_err();
+    assert!(as_icon.iter().any(|d| d.rule == Rule::UnknownAttribute && d.detail.contains("`points`")), "an icon reads no input");
+    for refused in [r#"points="0,0 {sigil}""#, r#"points="{sigil} {tick}""#] {
+        assert!(parse(&figure.replace(r#"points="{sigil}""#, refused)).is_err(), "an input stands for the whole of `points`: {refused}");
+    }
+    assert!(parse(r#"<svg viewBox="-1 -1 2 2"><line x1="{a}" y1="0" x2="1" y2="1" stroke="ink"/></svg>"#).is_err(), "a line's ends are numbers");
+}
+```
+
+</details>
+
 <details><summary><code>icon_accepts_a_declaration_in_the_profile</code> · <picture><source media="(prefers-color-scheme: dark)" srcset="../../../../assets/icons/passed-dark.svg"><img alt="passed" src="../../../../assets/icons/passed-light.svg" height="16"></picture> passed · <a href="../../../../implementation/tangle/cli-faces.md#chunk-tests-icon">#tests-icon</a> in The faces behind `check`, `affordances`, `declarations` and `icon`</summary>
 
 ```rust

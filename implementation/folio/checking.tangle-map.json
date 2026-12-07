@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/checking.md",
-  "source_hash": "383fe84edc11b785",
+  "source_hash": "55ae410efbd49330",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/envelope_check.rs",
-          "hash": "b1eae09ef7af3f95"
+          "hash": "2a7241275938afe8"
         }
       ]
     }

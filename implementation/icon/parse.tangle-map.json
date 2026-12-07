@@ -1,6 +1,6 @@
 {
   "source": "implementation/icon/parse.md",
-  "source_hash": "923d0cc4f66fcb9a",
+  "source_hash": "cb68dce0fc7b52f3",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-icon/src/parse.rs",
-          "hash": "ac7fa4633bafeac4"
+          "hash": "4ed369f45c16a604"
         }
       ]
     }

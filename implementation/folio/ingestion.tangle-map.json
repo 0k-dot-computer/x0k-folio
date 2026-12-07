@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/ingestion.md",
-  "source_hash": "71c3ba2077c70cf3",
+  "source_hash": "985e1366562459a2",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio-ingest/src/backend.rs",
-          "hash": "15c38ac297367ec1"
+          "hash": "836185ae3e06925c"
         },
         {
           "path": "crates/x0k-folio-ingest/src/checkpoint.rs",
@@ -17,7 +17,7 @@
         },
         {
           "path": "crates/x0k-folio-ingest/Cargo.toml",
-          "hash": "80767ecfae1d338c"
+          "hash": "92bf85eafda04d0e"
         },
         {
           "path": "crates/x0k-folio-ingest/src/lib.rs",
@@ -29,15 +29,15 @@
         },
         {
           "path": "crates/x0k-folio-ingest/src/lifecycle.rs",
-          "hash": "63b98ece53b79cb1"
+          "hash": "eb130b4bd8d125e6"
         },
         {
           "path": "crates/x0k-folio-ingest/tests/standalone.rs",
-          "hash": "b25e53b5a77c8fe4"
+          "hash": "56d8156e6ebc43bf"
         },
         {
           "path": "crates/x0k-folio-ingest/src/delivery.rs",
-          "hash": "5912a60ebf35f102"
+          "hash": "a15b66071198be50"
         }
       ]
     }

@@ -1340,7 +1340,7 @@ derives the expected ids from the operation alone (a split's first half
 keeps, a merge keeps the first), never from this module's lineage
 computation, so a wrong rule shows as a disagreement. The property runs
 through the editing session in `x0k-document`
-([`session.md`](../document-editing/session.md) §"Blocks keep their ids"),
+(`session.md` §"Blocks keep their ids"),
 which is where edits reach a stored body.
 
 The tests here pin what the property cannot see: that marking a body never

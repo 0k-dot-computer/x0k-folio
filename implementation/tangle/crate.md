@@ -555,7 +555,7 @@ is the only tangler there is. Anything that needs a pipeline beyond
 identity tangling is not this package's job; a host that registers more
 plugins links the same CLI with its own registry and ships it under its
 own binary name (the monorepo's is `x0k-tangle-bundle`,
-[`bundle.md`](bundle.md)).
+`bundle.md`).
 
 So the verbs live in the library, in `src/cli.rs`, and `src/main.rs` is
 one call. What a binary decides when it links them is a `Host`: the name
@@ -2875,15 +2875,26 @@ fn check_catches_the_stale_body_sync_left_behind() {
     );
 }
 
-/// A predicate this build is certain to accept, so the fixture measures
-/// the note and not the module selection.
+/// A predicate this build is certain to accept from a design: the first
+/// document edge whose domain admits a design and whose range is open, so
+/// the fixture measures the note and not the module selection.
 fn shipped_predicate() -> String {
-    let snake = x0k_ontology::KNOWN_EDGE_PREDICATES
-        .first()
-        .copied()
-        .expect("a build whose vocabulary declares no document edge ships no document module");
-    let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
-    format!("x0k:{camel}")
+    use x0k_ontology::concept_facts::{OntologyModel, RDFS_DOMAIN, RDFS_RANGE};
+    let model = OntologyModel::shipped();
+    let design = model.expand("x0k:Design");
+    let accepts_a_design = |predicate: &str| {
+        let iri = model.expand(predicate);
+        model.admitted_classes(&iri, RDFS_DOMAIN).is_none_or(|classes| classes.contains(&design))
+            && model.admitted_classes(&iri, RDFS_RANGE).is_none()
+    };
+    x0k_ontology::KNOWN_EDGE_PREDICATES
+        .iter()
+        .map(|snake| {
+            let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
+            format!("x0k:{camel}")
+        })
+        .find(|predicate| accepts_a_design(predicate))
+        .expect("a build whose vocabulary declares no document edge a design may state ships no document module")
 }
 
 #[test]
@@ -3027,7 +3038,7 @@ fn a_block_of_an_unrelated_class_is_still_refused_its_domain() {
     let out = run(&["check"], tmp.path());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a letter is no paper: {stderr}");
-    assert!(stderr.contains("does not accept https://example.org/papers#Letter"), "{stderr}");
+    assert!(stderr.contains("`paper:letter/one`: `paper:cites` does not accept `paper:Letter`"), "{stderr}");
 }
 
 /// A report document whose header cites `target`, beside [`papers`].
@@ -3914,7 +3925,7 @@ The manifest is a complete chunk so repository projection can carry its public f
 ```toml {#package-manifest file="Cargo.toml"}
 [package]
 name = "x0k-tangle"
-version = "0.6.0"
+version = "0.7.0"
 edition = { workspace = true }
 description = "Literate programming for folio Markdown: writes source files from a document's named code blocks, fills quoted blocks from source that already exists, renders a document as an HTML page, and checks the code against the tree and each document's header against the vocabulary."
 license = "MIT"
@@ -3947,7 +3958,7 @@ corpus = [] # severed in this publication: not supported here; the crate declare
 motifs = [] # severed in this publication: its dependency is not published; enabling it does not build
 
 [dependencies]
-x0k-folio = { path = "../x0k-folio", features = ["document-vocabulary"] , version = "0.5.0" }
+x0k-folio = { path = "../x0k-folio", features = ["document-vocabulary"] , version = "0.6.0" }
 # The triples `colophon::parse_turtle` hands back: `index` lists a header's
 # literal statements off them.
 oxrdf = "0.3"
@@ -3955,15 +3966,15 @@ oxrdf = "0.3"
 # the runtime module loader, which is what `--vocabulary <dir>` and the
 # PROVENANCE-recorded default are: a projected repository checks its own
 # documents against the module files it actually shipped.
-x0k-ontology = { path = "../x0k-ontology" , version = "0.3.3" }
+x0k-ontology = { path = "../x0k-ontology", version = "0.3.4" }
 # Shared renderer-agnostic syntax tokenizer; weave uses it to emit
 # highlighted <span class="tok-*"> spans in the HTML output.
-x0k-syntax = { path = "../x0k-syntax" , version = "0.1.0" }
+x0k-syntax = { path = "../x0k-syntax", version = "0.1.0" }
 # The icon profile's one implementation: `icon` reads every mark a document
 # declares as `svg x0k:icon` through this crate's checker, binds it to a
 # publication's palette, and writes the per-scheme files. Nothing in this
 # crate draws a mark.
-x0k-icon = { path = "../x0k-icon" , version = "0.3.0" }
+x0k-icon = { path = "../x0k-icon", version = "0.4.0" }
 
 pulldown-cmark = { version = "0.12", default-features = false, features = ["simd"] }
 # TeX → MathML at weave time. Browsers (the Chromium-only 0k.computer target)
@@ -3995,6 +4006,9 @@ tracing = { workspace = true }
 # no collector and print nothing at any level.
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 walkdir = "2"
+# `index` gives each document the BLAKE3 of its file's bytes, the key a
+# consumer compares to find what changed. x0k-folio already links it.
+blake3 = "1"
 # Format-preserving TOML editing: the repository projector rewrites crate
 # manifests without disturbing hand-authored layout.
 toml_edit = "0.22"

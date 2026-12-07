@@ -137,6 +137,10 @@ dispatch on and the first is what the vocabulary loader checks.
 /// profile. Its id is the section's, `x0k:icon/<heading anchor>`.
 pub const ICON_CLASS: &str = "icon";
 
+/// The predicate a host records a record's [`InlineEntity::ordinal`] under:
+/// where in its document the entity was read, beside `folio:sourceStart`.
+pub const SOURCE_ORDINAL: &str = "x0k:folio/sourceOrdinal";
+
 /// The object of one statement: another entity, or a literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Object {
@@ -169,8 +173,23 @@ pub struct InlineEntity {
     pub span: Range<usize>,
     /// 1-based line of the block's opening fence in that text.
     pub line: usize,
+    /// 1-based place of this id's first declaration among the distinct ids
+    /// of its class the body declares, in the body's order. A second
+    /// declaration of an id carries the first's place.
+    pub ordinal: usize,
 }
 ```
+
+A record also carries its place in the document. The order a document
+declares its entities in is part of what it says — a design's affordances are
+read in the order the design argues them — and a store that holds the records
+as facts has no order of its own: it answers them by id. The byte offset in
+`span` orders them too, but it moves with every edit above the block, so the
+record states the order itself: the `ordinal` counts the distinct ids of one
+class, from 1, in the order the body first declares them. A block that fails
+to read takes no place, and an id declared twice keeps its first place, so a
+reader that keeps the first declaration and drops the rest numbers the same
+way.
 
 ## Errors, per block
 
@@ -216,6 +235,9 @@ pub enum InlineEntityError {
     /// A param's value is an `rdf:JSON` literal that is not JSON: a
     /// parameter's `folio:default`, or a param a scene sets.
     MalformedParam { param: String, reason: String },
+    /// A statement a host reads as JSON is not the JSON it reads.
+    /// `predicate` is its compact term (`x0k:validatedBy`).
+    MalformedJson { class: String, heading: String, predicate: String, reason: String },
 }
 
 impl std::fmt::Display for InlineEntityError {
@@ -263,6 +285,10 @@ impl std::fmt::Display for InlineEntityError {
                 "`{class}` block in section `{heading}` has invalid resource requirements: {reason}"
             ),
             Self::MalformedParam { param, reason } => write!(f, "the param `{param}` is an `rdf:JSON` literal that is not JSON: {reason}"),
+            Self::MalformedJson { class, heading, predicate, reason } => write!(
+                f,
+                "`{class}` block in section `{heading}` states `{predicate}` as something other than the JSON it is read as: {reason}"
+            ),
         }
     }
 }
@@ -1472,7 +1498,25 @@ pub fn extract_located(
         };
         out.push(Located { span: block.span.clone(), line: block.line, result: record });
     }
+    number_by_class(&mut out);
     out
+}
+
+/// Give each record its `ordinal`: the place of its id's first declaration
+/// among the distinct ids of its class, counted from 1 in the body's order.
+fn number_by_class(records: &mut [Located]) {
+    let mut placed: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for located in records.iter_mut() {
+        let Ok(entity) = &mut located.result else { continue };
+        let class = format!("{}{}", entity.class_iri, entity.class);
+        let key = (class.clone(), entity.uri.to_string());
+        entity.ordinal = *placed.entry(key).or_insert_with(|| {
+            let count = counts.entry(class).or_insert(0);
+            *count += 1;
+            *count
+        });
+    }
 }
 
 /// `svg x0k:icon`: the one declaring fence written in something other than
@@ -1551,6 +1595,7 @@ fn instance_record(
         requires_resources,
         span: block.span.clone(),
         line: block.line,
+        ordinal: 0,
     })
 }
 ```
@@ -1666,6 +1711,7 @@ fn icon_record(svg: &str, heading: &str, description: String, block: &PendingBlo
         requires_resources: Vec::new(),
         span: block.span.clone(),
         line: block.line,
+        ordinal: 0,
     }
 }
 ```
@@ -1942,7 +1988,9 @@ graph block, not because its info string failed a test for looking like one.
 The carried example is the affordance at the top of this document; a techne
 block reads the same way under its own class; the rest pin one refusal each,
 and one pins the boundary — that a declared resource
-comes back as an object and not as an interpretation. Two pin the scene
+comes back as an object and not as an interpretation. One pins a record's
+place: counted per class in the body's order, a broken block taking none and
+a second declaration keeping the first's. Two pin the scene
 writer as the reader's inverse: every scene station 1's script states is
 written back as the block it was read from, and every value a scene can
 state reads back as itself, an object among them, whichever way its literal
@@ -2063,6 +2111,41 @@ mod tests {
             Err(InlineEntityError::MultipleBlocksInSection { heading, .. }) => assert_eq!(heading, "Authenticate"),
             other => panic!("expected MultipleBlocksInSection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn each_record_carries_its_place_among_its_class_in_the_body() {
+        let section = |heading: &str, block: &str| format!("### {heading}\n\n```turtle folio:graph\n{block}\n```\n\n");
+        let body = [
+            section("Second-read first", "affordance:b a x0k:Affordance ."),
+            section("A signifier between", "signifier:s a x0k:Signifier ."),
+            section("A broken block", "affordance:x a x0k:Affordance ; x0k:status ."),
+            section("Then another", "affordance:a a x0k:Affordance ."),
+            section("The first again", "affordance:b a x0k:Affordance ."),
+            section("And a third", "affordance:c a x0k:Affordance ."),
+        ]
+        .concat();
+        let allowed = HashSet::from(["affordance".to_string(), "signifier".to_string()]);
+        let placed: Vec<(String, usize)> = extract_from_markdown(&body, &allowed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .map(|entity| (entity.uri.to_string(), entity.ordinal))
+            .collect();
+        let expected = [
+            ("x0k:affordance/b", 1),
+            ("x0k:signifier/s", 1),
+            ("x0k:affordance/a", 2),
+            ("x0k:affordance/b", 1),
+            ("x0k:affordance/c", 3),
+        ];
+        let expected: Vec<(String, usize)> = expected.iter().map(|(id, n)| (id.to_string(), *n)).collect();
+        assert_eq!(placed, expected, "a broken block takes no place and a second declaration keeps the first's");
+        let only_affordances: Vec<usize> = extract_from_markdown(&body, &allowed_set())
+            .into_iter()
+            .filter_map(Result::ok)
+            .map(|entity| entity.ordinal)
+            .collect();
+        assert_eq!(only_affordances, [1, 2, 1, 3], "the place does not depend on which other classes a caller reads");
     }
 
     #[test]

@@ -23,7 +23,7 @@ and signed in it also runs `gh attestation verify` against the release's SLSA
 build provenance and refuses if that fails; without it, it prints one line
 saying the check was skipped and the command that runs it. It installs to
 `~/.local/bin` with no `sudo` (`FOLIO_INSTALL_DIR` moves it), pins a release
-when told to (`curl -fsSL https://0k.computer/folio/install.sh | FOLIO_VERSION=0.6.0 sh`),
+when told to (`curl -fsSL https://0k.computer/folio/install.sh | FOLIO_VERSION=0.7.0 sh`),
 and its last lines say what it installed, where, and whether that directory
 is on your `PATH`. **Windows is not covered by the script**:
 take the `.zip` from [the release page](https://github.com/0k-dot-computer/x0k-folio/releases),
@@ -77,7 +77,7 @@ The binaries the script installs come from the release lane in this
 repository: `.github/workflows/release.yml` builds a static binary per
 platform on a tag, attests each with SLSA build provenance, and attaches
 them — with one `SHA256SUMS` and `install.sh` itself — to the tag's release.
-[v0.6.0](https://github.com/0k-dot-computer/x0k-folio/releases/tag/v0.6.0) is such a release: a static binary for five platforms,
+[v0.7.0](https://github.com/0k-dot-computer/x0k-folio/releases/tag/v0.7.0) is such a release: a static binary for five platforms,
 `install.sh`, the source closure below, and one `SHA256SUMS`, attested at
 build.
 
@@ -89,8 +89,8 @@ attested like the binaries: the repository at that tag, every crate its
 with no network, and no GitHub, at all:
 
 ```sh
-tar -xzf x0k-folio-v0.6.0-vendor.tar.gz
-cd x0k-folio-v0.6.0
+tar -xzf x0k-folio-v0.7.0-vendor.tar.gz
+cd x0k-folio-v0.7.0
 cargo build --offline --locked --release -p x0k-tangle -p x0k-folio-cli
 ```
 
@@ -164,6 +164,14 @@ prefix of your own takes one six-line module ([the smallest module of
 all](#the-smallest-module-of-all), below), so your documents need not carry
 ours; under it the id's class segment is written out and escaped the same
 way, `acme:design\/retry-budget`.
+
+**Choose each slug once.** A document's id is the header's subject
+(`<prefix>:<class>/<slug>`), written by the author and never derived from the
+file path or title. Move or rename the file freely and the id stays the same,
+so anything keyed by id (such as `x0k-tangle index` cards) keeps its identity
+across reorganizations. Changing the slug is a rename: every edge naming the
+old id must move with it, and `x0k-tangle check --closed` lists every edge
+still pointing at the old id.
 
 The class is one of ten the format knows by name — `x0k:Commitment`,
 `x0k:Architecture`, `x0k:Design` and `x0k:Publication` for a decision;
@@ -611,7 +619,9 @@ statements the ingest adds **provenance**, under `folio:` too, so its IRIs
 read `…#folio/sourcePath`, `…#folio/sourceDocument` and so on:
 `folio:sourcePath` is the file the header was read from, and
 `folio:sourceDocument`, `folio:sourceStart` and `folio:sourceEnd` say which
-document a graph block sits in and at what byte offsets
+document a graph block sits in and at what byte offsets;
+`folio:sourceOrdinal` is an instance's place among its document's instances
+of its class, counted from 1 in the order the document declares them
 (`folio:sourceKind` and `folio:sourceOrigin` record which vocabulary was
 selected). Provenance is about the projection, not about the document, which
 is why no header states it. Every one of these terms carries an

@@ -6,18 +6,20 @@
 set -eu
 sh tools/check-git-pins
 # `--locked`: Cargo.lock is committed, and a lock cargo would rewrite is
-# drift the diff below must see, not silently absorb.
-cargo build --workspace --locked
-cargo test --workspace --locked
+# drift the diff below must see, not silently absorb. Each step covers the
+# workspace's default members: a crate the manifest leaves out of
+# `default-members` ships, and is built where its system libraries are.
+cargo build --locked
+cargo test --locked
 # Lints, warnings denied. Two defect classes this closes. First, an item newer
 # than the `rust-version` the manifests declare: clippy's `incompatible_msrv`
 # is the only thing in this repository that checks that claim, so without this
 # step the MSRV is a comment. Second, ordinary lint rot in code a reader is
 # invited to read as documentation.
-cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 # The prose ships as the crate documentation, so a link in it that resolves to
 # nothing is a broken promise, not a cosmetic warning.
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
 # Supply-chain policy (deny.toml): advisories, licences, duplicate bans,
 # sources. cargo-deny is the ONLY check here that can see YANKED crates —
 # cargo-audit needs a git-format registry index and cargo has defaulted to the

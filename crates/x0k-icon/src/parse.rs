@@ -147,7 +147,8 @@ pub enum Paint {
     None,
     /// One of the four roles.
     Role(Role),
-    /// A theme colour role, one of [`COLOUR_ROLES`]: a figure's paint.
+    /// A theme colour role, one of [`COLOUR_ROLES`], a drawn mark's ink,
+    /// one of [`INK_PAINTS`], or [`CURRENT_COLOUR`]: a figure's paint.
     Colour(&'static str),
     /// A value outside the profile, kept verbatim.
     Literal(String),
@@ -156,6 +157,13 @@ pub enum Paint {
 /// The theme colour roles a figure-grade mark may paint, by the name an
 /// author writes and the stem of the theme's `--color-<name>` variable.
 pub const COLOUR_ROLES: [&str; 8] = ["process", "error", "warning", "success", "thinking", "ghost", "text", "border"];
+
+/// The drawn marks' inks a figure-grade mark may paint, by their ink
+/// names: the plate's line, the live colour and the slate.
+pub const INK_PAINTS: [&str; 3] = ["plate", "live", "slate"];
+
+/// SVG's own paint for the colour of the words a figure stands among.
+pub const CURRENT_COLOUR: &str = "currentColor";
 
 impl Paint {
     fn parse(value: &str) -> Paint {
@@ -166,7 +174,7 @@ impl Paint {
         if let Some(role) = Role::from_name(value) {
             return Paint::Role(role);
         }
-        match COLOUR_ROLES.iter().find(|name| **name == value) {
+        match COLOUR_ROLES.iter().chain(&INK_PAINTS).chain([&CURRENT_COLOUR]).find(|name| **name == value) {
             Some(name) => Paint::Colour(name),
             None => Paint::Literal(value.to_string()),
         }
@@ -261,7 +269,14 @@ pub struct Element {
     pub dasharray: Option<Vec<f64>>,
     /// `opacity`, `fill-opacity` and `stroke-opacity`, as written.
     pub opacity: Opacity,
+    /// `vector-effect="non-scaling-stroke"`: the stroke's width and dashes
+    /// are screen pixels, not view-box units. Not inherited, as in SVG.
+    pub non_scaling_stroke: bool,
     pub transform: Option<Transform>,
+    /// A group's drawing-primitive attributes ([`PRIMITIVE_ATTRIBUTES`]),
+    /// each name and its value raw, in the order written; for a polyline
+    /// whose `points` names an input, `points` and its value.
+    pub primitive: Vec<(String, String)>,
     /// Attributes the element's row does not admit, by name — `style`,
     /// `id`, `opacity`, a cap or join — kept for the checker.
     pub unknown_attrs: Vec<String>,
@@ -464,7 +479,9 @@ fn foreign_element(ordinal: usize, what: &str) -> Element {
         stroke_width: None,
         dasharray: None,
         opacity: Opacity::default(),
+        non_scaling_stroke: false,
         transform: None,
+        primitive: Vec::new(),
         unknown_attrs: Vec::new(),
         children: Vec::new(),
     }
@@ -482,6 +499,10 @@ fn read_element(node: Node, ordinal: &mut usize) -> Result<Element, ParseError> 
         .collect();
     if attr("fill-rule").is_some_and(|v| v.trim() != "evenodd") {
         unknown_attrs.push("fill-rule".to_string());
+    }
+    let input_points = attr("points").filter(|v| tag == "polyline" && names_an_input(v));
+    if input_points.is_some() {
+        unknown_attrs.push("points".to_string());
     }
     let shape = read_shape(node, tag)?;
     let children = match &shape {
@@ -504,10 +525,32 @@ fn read_element(node: Node, ordinal: &mut usize) -> Result<Element, ParseError> 
             fill: attr("fill-opacity").map(|v| number(tag, "fill-opacity", v)).transpose()?,
             stroke: attr("stroke-opacity").map(|v| number(tag, "stroke-opacity", v)).transpose()?,
         },
+        non_scaling_stroke: attr("vector-effect").is_some_and(|v| v.trim() == "non-scaling-stroke"),
         transform: attr("transform").map(Transform::parse),
+        primitive: node
+            .attributes()
+            .filter(|a| tag == "g" && PRIMITIVE_ATTRIBUTES.contains(&a.name()))
+            .map(|a| (a.name().to_string(), a.value().to_string()))
+            .chain(input_points.map(|v| ("points".to_string(), v.to_string())))
+            .collect(),
         unknown_attrs,
         children,
     })
+}
+
+/// The drawing primitives a figure's group may apply, each by the
+/// attribute that names it.
+pub const PRIMITIVES: [&str; 3] = ["repeat", "sector", "pattern"];
+
+/// Every attribute a figure's group reads as a drawing primitive: the
+/// primitives, then the attributes that set them.
+pub const PRIMITIVE_ATTRIBUTES: [&str; 6] = ["repeat", "sector", "pattern", "step", "about", "pattern-transform"];
+
+/// Whether `value` is one input's name in braces, `{name}`, and nothing
+/// else.
+fn names_an_input(value: &str) -> bool {
+    let name = value.trim().strip_prefix('{').and_then(|v| v.strip_suffix('}'));
+    name.is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
 /// The attributes an element's row of the vocabulary admits.
@@ -555,7 +598,10 @@ fn read_shape(node: Node, tag: &str) -> Result<Shape, ParseError> {
             rx: node.attribute("rx").map(|v| number(tag, "rx", v)).transpose()?,
         },
         "polyline" => Shape::Polyline {
-            points: read_points(tag, node.attribute("points").unwrap_or_default())?,
+            points: match node.attribute("points") {
+                Some(value) if names_an_input(value) => Vec::new(),
+                value => read_points(tag, value.unwrap_or_default())?,
+            },
         },
         "ellipse" => Shape::Ellipse { cx: required("cx")?, cy: required("cy")?, rx: required("rx")?, ry: required("ry")? },
         _ => Shape::Foreign(tag.to_string()),

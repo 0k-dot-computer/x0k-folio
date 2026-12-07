@@ -181,6 +181,11 @@ pub mod envelope_predicates {
     /// that a view carries: the ones a node reads back about the document
     /// itself, a publication's reader gate.
     pub const JSON_STATEMENTS: [&str; 2] = [ADMITS_READER_VERB, PROJECTION];
+    /// A path glob a rule applies to, as a string.
+    pub const PATHS: &str = "x0k:paths";
+    /// The header statements a document makes as plain strings
+    /// (`xsd:string`) that a view carries: a rule's path globs.
+    pub const TEXT_STATEMENTS: [&str; 1] = [PATHS];
 }
 
 // The envelope PROJECTION is severable; the predicate NAMES above are not.
@@ -234,13 +239,18 @@ mod envelope {
         /// grouped by predicate in that list's order, each predicate's
         /// statements in the order the header states them.
         pub json_statements: Vec<(String, String)>,
+        /// The header's string statements whose predicate is one of
+        /// [`envelope_predicates::TEXT_STATEMENTS`]: `(predicate, text)`, in the
+        /// same order as `json_statements`.
+        pub text_statements: Vec<(String, String)>,
     }
 
     /// Project a folio header into substrate-neutral facts.
     ///
     /// Emission order is preserved exactly: status, class, subtype, body
     /// format, concerns,
-    /// materialization fields, known edges, unknown edges, JSON statements.
+    /// materialization fields, known edges, unknown edges, JSON statements,
+    /// text statements.
     /// Scalars and JSON statements' text become
     /// [`FactValue::Text`]; edge targets become [`FactValue::EntityRef`] —
     /// the typing the Dialog-DB writer encodes as `string:`/`entity:` and a
@@ -322,9 +332,12 @@ mod envelope {
             }
         }
 
-        // JSON statements, each as its JSON text.
+        // JSON statements, each as its JSON text; then string statements.
         for (predicate, json) in &view.json_statements {
             out.push(FactEntry::new(uri, predicate.clone(), FactValue::Text(json.clone())));
+        }
+        for (predicate, text) in &view.text_statements {
+            out.push(FactEntry::new(uri, predicate.clone(), FactValue::Text(text.clone())));
         }
 
         out
@@ -393,6 +406,7 @@ mod tests {
                 vec!["x0k:thing/x".to_string()],
             )],
             json_statements: Vec::new(),
+            text_statements: Vec::new(),
         }
     }
 

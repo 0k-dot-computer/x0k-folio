@@ -159,7 +159,7 @@ The second output channel — HTML with chunk-headed code — the classification
 - [Weaving literate documents into HTML](implementation/tangle/weave.md) — The other output channel from the same parsed document: self-contained HTML with chunk-headed code, language-tabbed variants, media mount points and parameter panels, consumed directly by the doc browser.
 - [Instances on a reading surface](implementation/tangle/instance-rendering.md) — Instance identity, fields and source declarations rendered with the selected vocabulary on HTML and forge surfaces.
 - [Tokens are not colors](implementation/syntax/tokenizer.md) — Source text to a flat list of (byte range, kind) spans and nothing further, so a native presenter and a web presenter share one classification and disagree only about presentation.
-- [An index is the document seen from outside](implementation/tangle/doc-index.md) — The one-pass walk that emits a serializable index of a corpus — envelope fields, tangle target, mtime, and per-chunk coordinates — so a sidebar or a figure can render a chunk without re-parsing its document.
+- [An index is the document seen from outside](implementation/tangle/doc-index.md) — The one-pass walk that emits a serializable index of a corpus — envelope fields, tangle target, mtime, a digest of the file's bytes, when it last changed, and per-chunk coordinates — so a sidebar or a figure can render a chunk without re-parsing its document, and a consumer can tell which documents changed.
 
 ### Publishing a collection
 

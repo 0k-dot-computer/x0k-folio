@@ -1101,6 +1101,40 @@ pub fn replace_body(content: &str, body: &str) -> String {
 }
 ```
 
+A document's **first heading** is its title as a reader of the body finds
+it: the level-one heading within the body's first forty lines, a Markdown
+`# ` line, or an `<h1>`'s text for a body that carries its heading as a tag.
+It lives here, beside the body it reads, so the corpus scan that labels a
+listing and the ingester that records a document's title read one rule.
+
+<a name="chunk-strip-header-2"></a><sub>[`src/colophon.rs`](../../crates/x0k-folio/src/colophon.rs) · `#strip-header` · continues</sub>
+
+```rust {#strip-header}
+
+/// The body's level-one heading within its first 40 lines: a markdown
+/// `# Heading` line with the `# ` stripped, or, for a body that carries its
+/// heading as a tag (`x0k:bodyFormat "html"`), the text of an `<h1>`.
+/// `None` when the body has neither there.
+pub fn first_h1(body: &str) -> Option<String> {
+    for line in body.lines().take(40) {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let label = rest.trim().to_string();
+            if !label.is_empty() {
+                return Some(label);
+            }
+        }
+        if let Some(open) = trimmed.find("<h1") {
+            let text = trimmed[open..].split_once('>').and_then(|(_, rest)| rest.split_once("</h1>")).map(|(text, _)| text.trim());
+            if let Some(text) = text.filter(|text| !text.is_empty() && !text.contains('<')) {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
+}
+```
+
 ## Reading the Turtle
 
 The block is parsed with a Turtle parser, the predeclared prefixes in scope,

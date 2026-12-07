@@ -123,7 +123,8 @@ impl Backend {
     }
     /// Wait for this backend to finish rather than for a clock — the answer
     /// for a closed collection, where nothing is racing the write and
-    /// abandoning one leaves the worker busy and every later source refused.
+    /// abandoning one leaves the worker busy, so a later source waits on it
+    /// and is refused when its own bounded wait runs out first.
     /// The fan-out and every direct sink call both wait.
     pub fn waiting_for_quiescence(mut self) -> Self {
         self.grace = None;

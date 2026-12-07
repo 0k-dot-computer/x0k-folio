@@ -646,14 +646,23 @@ pub fn validate_relationships(model: &OntologyModel, instances: &[DeclaredInstan
                     return Err(error(VocabularyErrorKind::Unsupported, format!("{predicate}: unsupported class constraint"), std::slice::from_ref(&instance.source)));
                 }
             }
+            let spell = |iri: &str| model.compact(iri).unwrap_or_else(|| iri.to_string());
             let admits = |side: &str, class: &str| model.admitted_classes(predicate, side).is_none_or(|classes| classes.contains(class));
             if !admits(RDFS_DOMAIN, &instance.concept) {
-                return Err(error(VocabularyErrorKind::InvalidDeclaration, format!("{predicate} does not accept {}", instance.concept), std::slice::from_ref(&instance.source)));
+                return Err(error(
+                    VocabularyErrorKind::InvalidDeclaration,
+                    format!("`{}`: `{}` does not accept `{}`", spell(&instance.iri), spell(predicate), spell(&instance.concept)),
+                    std::slice::from_ref(&instance.source),
+                ));
             }
             if let Some(actual) = by_id.get(object) {
                 if !admits(RDFS_RANGE, actual) {
-                    let required = allowed_range.join(", ");
-                    return Err(error(VocabularyErrorKind::InvalidDeclaration, format!("{predicate} target {object} has type {actual}, expected {required}"), std::slice::from_ref(&instance.source)));
+                    let required = allowed_range.iter().map(|c| spell(c)).collect::<Vec<_>>().join(", ");
+                    return Err(error(
+                        VocabularyErrorKind::InvalidDeclaration,
+                        format!("`{}`: `{}` target `{}` has type `{}`, expected `{required}`", spell(&instance.iri), spell(predicate), spell(object), spell(actual)),
+                        std::slice::from_ref(&instance.source),
+                    ));
                 }
             }
             out.push(Relationship { subject: instance.iri.clone(), predicate: predicate.clone(), object: object.clone(), source: instance.source.clone() });
@@ -834,7 +843,7 @@ p:cites a owl:ObjectProperty ; rdfs:domain p:Paper ; rdfs:range p:Paper ;
         assert!(relationships(&vocabulary, &[&citing]).unwrap_err().contains("does not accept"), "domain");
         let citing = instance("paper", "one", Some("paper:other\\/two"));
         let refused = relationships(&vocabulary, &[&citing, &of_class("Other", "two", None)]).unwrap_err();
-        assert!(refused.contains("expected https://example.test/paper#Paper"), "range: {refused}");
+        assert!(refused.contains("`paper:paper/one`: `paper:cites` target `paper:other/two` has type `paper:Other`, expected `paper:Paper`"), "range: {refused}");
     }
 
     /// The axiom reads one way: a preprint is a paper, and a paper is not
@@ -1065,7 +1074,7 @@ not turtle
         let first = format!("{vocabulary}{}", instance("paper", "one", Some("archive:paper\\/two")));
         let second = format!("{other}{}", instance("archive", "two", None));
         let error = load(&[("one.md", &first), ("two.md", &second)]).err().unwrap();
-        assert!(error.message.contains("expected https://example.test/paper#Paper"));
+        assert!(error.message.contains("expected `paper:Paper`"));
         let collision = vocabulary.replace("p:cites a owl:ObjectProperty",
             "p:paper a owl:Class ; rdfs:isDefinedBy <https://example.test/module/paper> .\np:cites a owl:ObjectProperty");
         let error = load(&[("vocab.md", &collision)]).err().unwrap();

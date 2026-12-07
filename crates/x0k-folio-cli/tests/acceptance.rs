@@ -377,3 +377,66 @@ fn watcher_allows_concurrent_queries_and_rejects_another_writer() {
     assert!(stopped.status.success(), "watcher failed on interrupt: {}", stopped.stderr);
     assert!(rows(&fixture.query(&format!("{PAPER}pages"))).iter().any(|row| row["value"]["value"] == "55"));
 }
+#[test]
+fn ingest_supports_multiple_roots_with_cross_references() {
+    let fixture = Fixture::new();
+    let root_a = fixture.home.join("alpha-root");
+    let root_b = fixture.home.join("beta-root");
+    fs::create_dir_all(&root_a).unwrap();
+    fs::create_dir_all(&root_b).unwrap();
+    fs::write(
+        root_a.join("design.md"),
+        "# Design\n\n```turtle folio:document\ndesign:multi-a a x0k:Design ;\n    x0k:status \"proposed\" ;\n    x0k:summary \"Defined in root A.\" .\n```\n",
+    ).unwrap();
+    fs::write(
+        root_b.join("impl.md"),
+        "# Impl\n\n```turtle folio:document\nwiki:multi-b a x0k:Wiki ;\n    x0k:status \"draft\" ;\n    x0k:summary \"Cites root A.\" ;\n    x0k:cites design:multi-a .\n```\n",
+    ).unwrap();
+    let db = fixture.home.join("multi-db");
+    fixture.run(&[
+        "ingest",
+        "--root", root_a.to_str().unwrap(),
+        "--root", root_b.to_str().unwrap(),
+        "--database", db.to_str().unwrap(),
+    ]).success();
+
+    let board = fixture.run(&[
+        "query",
+        "--database", db.to_str().unwrap(),
+        "--named", "status",
+        "--format", "json",
+    ]).success();
+    let paths: Vec<&str> = board["rows"].as_array().unwrap().iter()
+        .filter_map(|row| row["path"]["value"].as_str())
+        .collect();
+    assert!(paths.contains(&"alpha-root/design.md"), "expected alpha-root/design.md in {paths:?}");
+    assert!(paths.contains(&"beta-root/impl.md"), "expected beta-root/impl.md in {paths:?}");
+
+    let edges = fixture.run(&[
+        "query",
+        "--database", db.to_str().unwrap(),
+        "--named", "edges",
+        "--arg", "x0k:wiki/multi-b",
+        "--format", "json",
+    ]).success();
+    let edge_rows = edges["rows"].as_array().unwrap();
+    assert!(edge_rows.iter().any(|row| {
+        row["predicate"]["value"] == "x0k:cites"
+            && row["other"]["value"] == "https://0k.computer/ontology#design/multi-a"
+    }), "expected cross-root cites edge in {edge_rows:?}");
+
+    // Order of --root flags does not matter on subsequent ingests.
+    fixture.run(&[
+        "ingest",
+        "--root", root_b.to_str().unwrap(),
+        "--root", root_a.to_str().unwrap(),
+        "--database", db.to_str().unwrap(),
+    ]).success();
+
+    // A different root set is refused on the same database.
+    fixture.run(&[
+        "ingest",
+        "--root", root_a.to_str().unwrap(),
+        "--database", db.to_str().unwrap(),
+    ]).failure("database belongs to");
+}

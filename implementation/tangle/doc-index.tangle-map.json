@@ -1,6 +1,6 @@
 {
   "source": "implementation/tangle/doc-index.md",
-  "source_hash": "0c434bcd65c76da4",
+  "source_hash": "2c3426c158247392",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-tangle/src/index.rs",
-          "hash": "e391ad7367497fd3"
+          "hash": "65cdf29167c41f0a"
         }
       ]
     }

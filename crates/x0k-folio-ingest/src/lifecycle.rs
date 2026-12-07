@@ -143,7 +143,7 @@ fn longest_grace(registry: &[Backend]) -> Option<std::time::Duration> {
 }
 async fn probe_incarnations(sinks: &[(String, crate::delivery::Worker)], deadline: Option<std::time::Instant>)
     -> BTreeMap<String, Result<Option<String>>> {
-    let submitted: Vec<_> = sinks.iter().map(|(name,worker)| (name.clone(),worker.identity_awaitable())).collect();
+    let submitted: Vec<_> = sinks.iter().map(|(name,worker)| (name.clone(),worker.identity_awaitable(deadline))).collect();
     let mut answers=BTreeMap::new();
     for (name,ticket) in submitted {
         let result=match ticket {Ok(ticket)=>ticket.identity_async(deadline).await,Err(error)=>Err(error)};
@@ -235,17 +235,17 @@ pub async fn deliver(
             available.insert(sink.0.clone());
         }
     }
+    let read_wait_started = delivery_started;
+    let read_deadline = grace.map(|grace| read_wait_started + grace.mul_f32(2.0 / 3.0));
     let mut pending_reads = BTreeMap::new();
     for sink in &sinks {
         if !available.contains(&sink.0) { continue; }
         let revision = &recovery.revisions[&sink.0];
         if revision.facts.is_none() {
             let cause = file_content_cause(revision.applied_hash.as_deref().unwrap_or_default());
-            pending_reads.insert(sink.0.clone(), sink.1.read_awaitable(&cause));
+            pending_reads.insert(sink.0.clone(), sink.1.read_awaitable(&cause, read_deadline));
         }
     }
-    let read_wait_started = delivery_started;
-    let read_deadline = grace.map(|grace| read_wait_started + grace.mul_f32(2.0 / 3.0));
     let mut ready = BTreeMap::new();
     for sink in sinks.iter() {
         if !available.contains(&sink.0) { continue; }
@@ -285,12 +285,12 @@ pub async fn deliver(
     });
     // No sink call is permitted before this durable write succeeds.
     persist_source(state_path, path_key, state).await?;
+    let deadline = completion_grace.map(|grace| std::time::Instant::now() + grace);
     let mut submitted = Vec::new();
     for sink in &sinks {
         let Some(possible) = ready.remove(&sink.0) else { continue };
-        submitted.push((sink.0.clone(),sink.1.source_awaitable(path_key,&batches,possible,&cause)));
+        submitted.push((sink.0.clone(),sink.1.source_awaitable(path_key,&batches,possible,&cause,deadline)));
     }
-    let deadline = completion_grace.map(|grace| std::time::Instant::now() + grace);
     for (name, ticket) in submitted {
         let delivery = std::time::Instant::now();
         let result = match ticket {Ok(ticket)=>ticket.count_async(deadline).await,Err(error)=>Err(error)};

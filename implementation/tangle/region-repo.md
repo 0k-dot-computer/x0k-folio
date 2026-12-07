@@ -93,7 +93,7 @@ the two from drifting apart afterwards.
 //! publishing; the source tree stays proprietary), a README tangled from the
 //! publication doc's own tangle configuration (the projection dir is the tangle
 //! workspace, so `root: README.md` lands at the repo root; chunks routed to
-//! declared `x0k:overlay` paths seed those files once, and the README's
+//! declared `x0k:overlay` paths write those files once, and the README's
 //! `<!-- x0k:contents -->` marker is replaced by the generated contents
 //! page, grouped by the concepts that marker names and opening with one
 //! row per affordance declaration the publication publishes, drawn from
@@ -191,12 +191,21 @@ use crate::region_gfm::{
 };
 
 mod affordance_links;
+mod crate_layout;
 mod dependency_closure;
+mod projected_links;
+mod release_workflow;
 use affordance_links::expand_affordance_links;
+use crate_layout::{dir_of, manifest_targets, normalized_relative, organized_path};
 use dependency_closure::{manifest_access, manifest_package_str, path_deps, released_crates};
 pub(crate) use dependency_closure::released_crates_of;
+use projected_links::{organized_link, organized_markdown, Reach};
+use release_workflow::{NPM_PUBLISH_JOB, RELEASE_WORKFLOW};
+pub(crate) use projected_links::dead_links;
 #[cfg(test)]
 use affordance_links::{affordance_description, render_affordance_links};
+#[cfg(test)]
+use projected_links::organized_srcset;
 ```
 
 Members are named by `x0k:software-module/<crate>` URIs for crates and
@@ -324,6 +333,8 @@ the new commit message can name the link it follows.
 pub struct RepoProjectReport {
     pub output_dir: PathBuf,
     pub crates: Vec<String>,
+    /// Each crate's directory before the relayout (`crate_layout::crate_dirs`).
+    pub crate_dirs: BTreeMap<String, String>,
     pub excluded: Vec<String>,
     /// Crates a publication this one uses releases, each with the version
     /// this projection depends on. Not vendored: the registry serves them.
@@ -784,6 +795,10 @@ if let Some(m) = excluded.modules.first() {
 }
 let excluded_docs: BTreeSet<String> = excluded.docs.into_iter().collect();
 let excluded: BTreeSet<String> = excluded.crates.into_iter().collect();
+let builds_apart = member_names(env.edges.get("x0k:buildsApart"), "buildsApart", vocabulary)?.crates;
+if let Some(apart) = builds_apart.iter().find(|apart| !crates.contains(apart)) {
+    bail!("`buildsApart` names `{apart}`, which `publishes` does not: only a shipped crate is built apart");
+}
 
 // Declared severances (`publication-is-the-shipping-unit` §9). Validated
 // here rather than at the rewrite, because a severance that names nothing
@@ -1295,6 +1310,7 @@ report.severed = severed
     .iter()
     .map(|s| format!("{}#{}", s.krate, s.feature))
     .collect();
+report.crate_dirs = crate_layout::crate_dirs(&crates, &packages.roots);
 let vendor_ctx = VendorCtx {
     packages: &packages,
     license: &license,
@@ -1306,6 +1322,7 @@ let vendor_ctx = VendorCtx {
     literate_set: &literate_set,
     declared_severances: &declared_severances,
     rust_version: policy.rust_version.is_some(),
+    dirs: &report.crate_dirs,
 };
 let mut severed_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 for name in &crates {
@@ -1316,6 +1333,7 @@ for name in &crates {
         severed_features.insert(name.clone(), features);
     }
 }
+let crate_dir_list: Vec<String> = crates.iter().map(|name| dir_of(&report.crate_dirs, name).to_string()).collect();
 ```
 
 Where the shipped modules land depends on whether the crate that reads
@@ -1427,7 +1445,7 @@ and inside each crate, so a `cargo package` tarball carries its
 terms), the CI scripts, a `.gitignore` (build state and direnv's shell
 state, never the lockfile), the lockfile, `PROVENANCE.json`
 (the seam the receiver reads), and last the README and any overlay
-seeds, tangled from the publication doc into a projection that already
+first drafts, tangled from the publication doc into a projection that already
 names its provenance — the dispatcher admits a publication document
 only into a root carrying `PROVENANCE.json`
 ([`dispatcher.md`](dispatcher.md) § "tangle_document"), so the order
@@ -1478,9 +1496,10 @@ write_mirrored_sources(workspace, output_dir, &report.sources)?;
 write_carried_files(workspace, output_dir, &report.carried)?;
 
 if cargo {
-    emit_workspace_manifest(output_dir, &crates, &edition, &policy, &packages)?;
+    let apart: Vec<String> = builds_apart.iter().map(|name| dir_of(&report.crate_dirs, name).to_string()).collect();
+    crate_layout::emit_workspace_manifest(output_dir, &crate_dir_list, &apart, &edition, &policy, &packages)?;
 }
-emit_licenses(output_dir, &crates, &license_bodies)?;
+emit_licenses(output_dir, &crate_dir_list, &license_bodies)?;
 let ci = CiPlan::of(
     cargo,
     &published,
@@ -2186,7 +2205,8 @@ commit and `committed` says which happened.
 
 ```rust {#restore-overlay-and-commit}
 if organized_repository_layout(&env)? {
-    organize_repository(output_dir, &mut report, &mut path_map, &layout)?;
+    let reach = Reach::read(workspace, &layout, vocabulary, &env.id, &overlay);
+    organize_repository(output_dir, &mut report, &mut path_map, &layout, &reach)?;
     emit_provenance(output_dir, &env.id, &path_map, &report, &license,
         license_source, &source_licenses)?;
 }
@@ -2295,13 +2315,14 @@ adds no claim the publisher did not make.
 | Where a publish pushes | `x0k:publishRemote "<url>"`, or `--remote` for one run ([publishing](publishing.md)) | the publication's `x0k:repository`, else the `x0k:publishedOn` surface mapped in `config/x0k-tangle.toml`, else none: `--really` refuses |
 | The registry a publish uploads crates to | `x0k:publishRegistry "crates.io"` ([publishing](publishing.md)) | none: no crate is uploaded |
 | The licence | `x0k:license`, any SPDX expression (above) | none: the projection refuses |
+| The crates a plain build leaves out (`default-members`) | `x0k:buildsApart software-module:<crate>, …`, each a crate `publishes` names | none: every crate is a default member |
 
 The scalars are header statements, one value each, because a header is
 where a publication already says what it is released under and where it
 lives. The supply-chain policy is a table, too long and too commented
 for a header literal, so it is a fenced block in the publication routed
-`file="deny.toml"` the way `x0k:overlay` seeds are routed — but where an
-overlay seed is handed to the public side once, the policy is
+`file="deny.toml"` the way `x0k:overlay` first drafts are routed — but where an
+overlay first draft is handed to the public side once, the policy is
 regenerated on every projection, because it is the publisher's
 standing answer, under review in their corpus, not a file the public
 side tends. Its `@generated` line comes off like the MkDocs hook's: the
@@ -2827,6 +2848,7 @@ struct VendorCtx<'a> {
     /// The standalone workspace declares a toolchain floor for crates to
     /// inherit.
     rust_version: bool,
+    dirs: &'a BTreeMap<String, String>,
 }
 
 /// Cargo owns source residency; publication identities remain package names.
@@ -3072,6 +3094,151 @@ pub(crate) fn source_package_roots(workspace: &Path) -> Result<BTreeMap<String, 
 }
 ```
 
+A shipped crate can sit inside another shipped crate's source, as a
+plugin's test app sits in the plugin's directory. It keeps that place in
+the projection: it is vendored under the outer crate's directory at the
+same relative path, the outer crate's copy leaves it out, and it is a
+workspace member there. Path dependencies between crates are written for
+siblings, `../<crate>`, and then fitted to where each crate sits, so a
+nested crate's reach its crates from one directory deeper. A chapter that
+generates the nested crate's manifest has that manifest projected with
+it, as it has its own crate's.
+
+<a name="chunk-crate-layout"></a><sub>[`src/region_repo/crate_layout.rs`](../../crates/x0k-tangle/src/region_repo/crate_layout.rs) · `#crate-layout`</sub>
+
+```rust {#crate-layout file="src/region_repo/crate_layout.rs"}
+//! Where each shipped crate sits in the projection: at the projection's top
+//! under its name, or, nested inside another shipped crate's source, under that
+//! crate's place; the paths between them; and the organized layout's moves.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use super::OrganizedRoots;
+
+/// Each shipped crate's directory in the projection, before the relayout. A
+/// crate whose source lies inside another shipped crate's sits under that
+/// crate's directory at the same relative path; every other crate sits at the
+/// top, under its name.
+pub(super) fn crate_dirs(crates: &[String], roots: &BTreeMap<String, PathBuf>) -> BTreeMap<String, String> {
+    fn dir(name: &str, crates: &[String], roots: &BTreeMap<String, PathBuf>) -> String {
+        let Some(root) = roots.get(name) else { return name.to_string() };
+        let parent = crates.iter()
+            .filter(|other| other.as_str() != name)
+            .filter_map(|other| Some((other, roots.get(other)?)))
+            .filter(|(_, other_root)| root.starts_with(other_root) && root != *other_root)
+            .max_by_key(|(_, other_root)| other_root.components().count());
+        match parent {
+            Some((other, other_root)) => {
+                let within = root.strip_prefix(other_root).unwrap_or(root);
+                format!("{}/{}", dir(other, crates, roots), within.to_string_lossy())
+            }
+            None => name.to_string(),
+        }
+    }
+    crates.iter().map(|name| (name.clone(), dir(name, crates, roots))).collect()
+}
+
+/// `name`'s directory in `dirs`, or its name when `dirs` does not know it.
+pub(super) fn dir_of<'a>(dirs: &'a BTreeMap<String, String>, name: &'a str) -> &'a str {
+    dirs.get(name).map_or(name, String::as_str)
+}
+
+/// The source roots of the shipped crates nested inside `name`'s source, which
+/// `name`'s copy leaves to their own.
+pub(super) fn nested_roots(dirs: &BTreeMap<String, String>, roots: &BTreeMap<String, PathBuf>, name: &str) -> Vec<PathBuf> {
+    let inside = format!("{}/", dir_of(dirs, name));
+    dirs.iter().filter(|(_, dir)| dir.starts_with(&inside)).filter_map(|(other, _)| roots.get(other).cloned()).collect()
+}
+
+/// The manifests a chapter whose crate sits at `dir` may own, relative to
+/// that directory: its own, then each nested crate's.
+pub(super) fn manifest_targets(dirs: &BTreeMap<String, String>, dir: Option<&str>) -> Vec<String> {
+    let mut targets = vec!["Cargo.toml".to_string()];
+    let Some(dir) = dir else { return targets };
+    let inside = format!("{dir}/");
+    targets.extend(dirs.values().filter_map(|dir| Some(format!("{}/Cargo.toml", dir.strip_prefix(&inside)?))));
+    targets
+}
+
+/// The relative path from crate directory `from` to crate directory `to`.
+pub(super) fn crate_dir_path(from: &str, to: &str) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (Path::new(from).components().collect(), Path::new(to).components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = std::iter::repeat_n("..".to_string(), from.len() - shared);
+    let down = to[shared..].iter().map(|part| part.as_os_str().to_string_lossy().to_string());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+/// Point each path dependency `doc` names a shipped crate by, written as its
+/// sibling `../<crate>`, at that crate's directory from `own`.
+pub(super) fn relocate_path_deps(doc: &mut toml_edit::DocumentMut, own: &str, dirs: &BTreeMap<String, String>) {
+    fn relocate(table: &mut dyn toml_edit::TableLike, own: &str, dirs: &BTreeMap<String, String>) {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let Some(deps) = table.get_mut(kind).and_then(|d| d.as_table_like_mut()) else { continue };
+            for (_, item) in deps.iter_mut() {
+                let Some(dep) = item.as_table_like_mut() else { continue };
+                let Some(target) = dep.get("path").and_then(toml_edit::Item::as_str).and_then(|p| p.strip_prefix("../")) else { continue };
+                if let Some(dir) = dirs.get(target) {
+                    dep.insert("path", toml_edit::value(crate_dir_path(own, dir)));
+                }
+            }
+        }
+    }
+    relocate(doc.as_table_mut(), own, dirs);
+    if let Some(targets) = doc.get_mut("target").and_then(|t| t.as_table_like_mut()) {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_like_mut() {
+                relocate(target, own, dirs);
+            }
+        }
+    }
+}
+
+/// Fit the vendored manifest of the crate at `own` to its place: its path
+/// dependencies reach their crates' directories, and its README link climbs
+/// as many directories as `own` is deep.
+pub(super) fn place_manifest(manifest: &Path, own: &str, dirs: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    let mut doc = std::fs::read_to_string(manifest)?.parse::<toml_edit::DocumentMut>()?;
+    relocate_path_deps(&mut doc, own, dirs);
+    if doc.get("package").and_then(|p| p.get("readme")).and_then(|v| v.as_str()) == Some("../README.md") {
+        doc["package"]["readme"] = toml_edit::value(format!("{}README.md", "../".repeat(Path::new(own).components().count())));
+    }
+    std::fs::write(manifest, doc.to_string())?;
+    Ok(())
+}
+
+pub(super) fn organized_path(path: &Path, crates: &[String], roots: &OrganizedRoots) -> PathBuf {
+    if path == Path::new("x0k-ontology/ontology/overview.svg")
+        || path == Path::new("ontology/overview.svg") {
+        return PathBuf::from("assets/diagrams/vocabulary.svg");
+    }
+    if let Ok(tail) = path.strip_prefix(&roots.implementation) {
+        return Path::new("implementation").join(tail);
+    }
+    for (source, destination) in &roots.moves {
+        if let Ok(tail) = path.strip_prefix(source) { return Path::new(destination).join(tail); }
+    }
+    if path == Path::new("CONTRIBUTING.md") { return PathBuf::from("guides/CONTRIBUTING.md"); }
+    if crates.iter().any(|name| path.starts_with(name)) { return Path::new("crates").join(path); }
+    path.to_path_buf()
+}
+
+pub(super) fn normalized_relative(path: &Path) -> Option<PathBuf> {
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(value) => result.push(value),
+            Component::CurDir => {},
+            Component::ParentDir => { if !result.pop() { return None; } },
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
+```
+
 <a name="chunk-dependency-closure"></a><sub>[`src/region_repo/dependency_closure.rs`](../../crates/x0k-tangle/src/region_repo/dependency_closure.rs) · `#dependency-closure`</sub>
 
 ```rust {#dependency-closure file="src/region_repo/dependency_closure.rs"}
@@ -3211,11 +3378,12 @@ fn vendor_crate(
     ctx: &VendorCtx<'_>,
 ) -> Result<(Vec<String>, BTreeSet<String>)> {
     let src = ctx.packages.root(crate_name)?.to_path_buf();
-    let dst = output_dir.join(crate_name);
+    let (own, nested) = (dir_of(ctx.dirs, crate_name), crate_layout::nested_roots(ctx.dirs, &ctx.packages.roots, crate_name));
+    let dst = output_dir.join(own);
     let mut dropped = Vec::new();
     for entry in walkdir::WalkDir::new(&src).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        n != "target" && n != ".git"
+        n != "target" && n != ".git" && !nested.iter().any(|root| e.path() == root)
     }) {
         let entry = entry?;
         let rel = entry.path().strip_prefix(&src).unwrap();
@@ -3226,7 +3394,7 @@ fn vendor_crate(
         }
         if let Some(source) = generated_source(entry.path()) {
             if !ctx.literate_set.contains(&source) {
-                let projected = Path::new(crate_name).join(rel).to_string_lossy().to_string();
+                let projected = Path::new(own).join(rel).to_string_lossy().to_string();
                 tracing::info!(
                     path = %projected,
                     source = %source,
@@ -3244,6 +3412,7 @@ fn vendor_crate(
     }
     std::fs::write(dst.join("Cargo.toml"), ctx.packages.manifest(crate_name)?.to_string())?;
     let severed = rewrite_vendored_manifest(&dst.join("Cargo.toml"), ctx)?;
+    crate_layout::place_manifest(&dst.join("Cargo.toml"), own, ctx.dirs)?;
     Ok((dropped, severed))
 }
 
@@ -3610,7 +3779,7 @@ the whole time the projection was refusing to tangle itself.
 // projection carries, and what this pass writes has to be what that
 // tangle produces.
 let crate_dirs: Vec<(String, PathBuf)> =
-    crates.iter().map(|name| (name.clone(), output_dir.join(name))).collect();
+    crates.iter().map(|name| (name.clone(), output_dir.join(dir_of(&report.crate_dirs, name)))).collect();
 sever_doc_links(
     output_dir,
     &crate_dirs,
@@ -5123,6 +5292,10 @@ woven text back to the corpus document. The sidecar records the woven
 text's hash, because that is the text the projection's own re-tangle
 gate hashes.
 
+A chapter whose crate owns its manifest has that manifest projected
+with it. A chapter whose crate directory holds no manifest, a web
+package's say, has none to project and crosses as it is.
+
 <a name="chunk-copy-literate-docs"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#copy-literate-docs`</sub>
 
 ```rust {#copy-literate-docs}
@@ -5134,10 +5307,9 @@ gate hashes.
 /// A generated manifest's public source must generate its public bytes.
 /// Support one complete owner; assembled manifests need an explicit seam.
 fn project_manifest_chunk(
-    text: &str, rel: &str, package: Option<&str>, output_dir: &Path,
+    text: &str, rel: &str, package: Option<&str>, target: &str, output_dir: &Path,
 ) -> Result<String> {
-    let Some(package) = package else { return Ok(text.to_string()); };
-    let manifest_path = output_dir.join(package).join("Cargo.toml");
+    let Some(manifest_path) = package.map(|p| output_dir.join(p).join(target)).filter(|p| p.is_file()) else { return Ok(text.to_string()); };
     let manifest = std::fs::read_to_string(&manifest_path)?;
     if generated_source(&manifest_path).as_deref() != Some(rel) {
         return Ok(text.to_string());
@@ -5148,7 +5320,7 @@ fn project_manifest_chunk(
             .and_then(|lang| parsed.tangle_roots.iter().find(|(l, _)| l == lang))
             .map(|(_, path)| path);
         chunk.file_target.as_ref().or(lang_root).or(parsed.tangle_root.as_ref())
-            .is_some_and(|path| path == Path::new("Cargo.toml"))
+            .is_some_and(|path| path == Path::new(target))
     }).collect();
     let supported = candidates.len() == 1 && candidates[0].bodies.len() == 1
         && !candidates[0].is_from_ref() && !candidates[0].is_media
@@ -5212,9 +5384,12 @@ fn weave_literate_docs(
         let rel_str = doc.rel.to_string_lossy().to_string();
         let text = std::fs::read_to_string(&src)
             .with_context(|| format!("reading literate doc {}", src.display()))?;
-        let krate = if doc.tangled { doc.crate_name.as_deref() } else { None };
-        let projected_text = relocate_chapter_crate(&text, krate)?;
-        let projected_text = project_manifest_chunk(&projected_text, &rel_str, krate, output_dir)?;
+        let krate = if doc.tangled { doc.crate_name.as_deref().map(|name| dir_of(&report.crate_dirs, name).to_string()) } else { None };
+        let krate = krate.as_deref();
+        let mut projected_text = relocate_chapter_crate(&text, krate)?;
+        for target in manifest_targets(&report.crate_dirs, krate) {
+            projected_text = project_manifest_chunk(&projected_text, &rel_str, krate, &target, output_dir)?;
+        }
         let woven = crate::region_gfm::weave_chapter_with_instances(&projected_text, &rel_str, krate, links, instances)
             .with_context(|| format!("weaving literate doc {}", src.display()))?;
         let woven = declare_undeclared_prefixes(&woven, undeclared);
@@ -7346,6 +7521,12 @@ a pin a reader would take for a real dependency (the last one that
 shipped, `thiserror = "1.0"`, advertised a major version the lockfile
 did not even contain).
 
+A crate the publication builds apart (`x0k:buildsApart`) is a member and
+not a default member, so a plain `cargo build` or `cargo test`, which is
+what `tools/ci` runs, leaves it out, as the monorepo's own default build
+does. It ships, and `cargo build -p <crate>` or `--workspace` builds it
+where its system libraries are present.
+
 It also carries the dev profile a clone builds with. Without one, a
 plain `cargo build` in the projected repository is opt-level 0 across
 the whole graph, and an unoptimized `check` over a real documentation
@@ -7355,12 +7536,22 @@ to the two lines that carry the speed: workspace crates at 1, so
 rebuilds stay quick, and every dependency at 3, compiled once and
 amortized.
 
-<a name="chunk-emit-workspace-manifest"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#emit-workspace-manifest`</sub>
+<a name="chunk-emit-workspace-manifest"></a><sub>[`src/region_repo/crate_layout.rs`](../../crates/x0k-tangle/src/region_repo/crate_layout.rs) · `#emit-workspace-manifest`</sub>
 
-```rust {#emit-workspace-manifest}
-fn emit_workspace_manifest(
+```rust {#emit-workspace-manifest file="src/region_repo/crate_layout.rs"}
+use std::collections::BTreeSet;
+
+use anyhow::{anyhow, Context, Result};
+
+use super::{BuildPolicy, SourcePackages};
+
+/// Write the workspace manifest over the crates at `crates` (their
+/// directories); a crate at a directory in `apart` is a member but no
+/// default member.
+pub(super) fn emit_workspace_manifest(
     output_dir: &Path,
     crates: &[String],
+    apart: &[String],
     edition: &str,
     policy: &BuildPolicy,
     packages: &SourcePackages,
@@ -7369,6 +7560,12 @@ fn emit_workspace_manifest(
     let mut s = String::from("[workspace]\nresolver = \"2\"\nmembers = [\n");
     for c in crates {
         s.push_str(&format!("    \"{c}\",\n"));
+    }
+    if !apart.is_empty() {
+        s.push_str("]\ndefault-members = [\n");
+        for c in crates.iter().filter(|c| !apart.contains(c)) {
+            s.push_str(&format!("    \"{c}\",\n"));
+        }
     }
     s.push_str("]\n\n[workspace.package]\n");
     s.push_str(&format!("edition = \"{edition}\"\n"));
@@ -7423,6 +7620,40 @@ fn inherited_dep_keys(output_dir: &Path, crates: &[String]) -> Result<BTreeSet<S
         }
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roots() -> (Vec<String>, BTreeMap<String, PathBuf>) {
+        let crates = vec!["plugin".to_string(), "probe".to_string(), "protocol".to_string()];
+        let roots = [("plugin", "/ws/surfaces/plugin"), ("probe", "/ws/surfaces/plugin/probe-app"), ("protocol", "/ws/surfaces/protocol")]
+            .into_iter().map(|(name, root)| (name.to_string(), PathBuf::from(root))).collect();
+        (crates, roots)
+    }
+
+    #[test]
+    fn a_crate_nested_in_a_shipped_crate_sits_under_its_place() {
+        let (crates, roots) = roots();
+        let dirs = crate_dirs(&crates, &roots);
+        assert_eq!(dirs["probe"], "plugin/probe-app");
+        assert_eq!((dirs["plugin"].as_str(), dirs["protocol"].as_str()), ("plugin", "protocol"));
+        assert_eq!(nested_roots(&dirs, &roots, "plugin"), vec![PathBuf::from("/ws/surfaces/plugin/probe-app")]);
+        assert_eq!(manifest_targets(&dirs, Some("plugin")), ["Cargo.toml", "probe-app/Cargo.toml"]);
+        assert_eq!(manifest_targets(&dirs, Some("protocol")), ["Cargo.toml"]);
+    }
+
+    #[test]
+    fn a_nested_crates_path_dependencies_reach_their_crates_from_its_place() {
+        let (crates, roots) = roots();
+        let dirs = crate_dirs(&crates, &roots);
+        let mut doc: toml_edit::DocumentMut = "[dependencies]\nplugin = { path = \"../plugin\" }\nprotocol = { path = \"../protocol\" }\nserde = \"1\"\n".parse().unwrap();
+        relocate_path_deps(&mut doc, &dirs["probe"], &dirs);
+        assert_eq!(doc["dependencies"]["plugin"]["path"].as_str(), Some(".."));
+        assert_eq!(doc["dependencies"]["protocol"]["path"].as_str(), Some("../../protocol"));
+        assert_eq!(crate_dir_path("plugin", "protocol"), "../protocol");
+    }
 }
 ```
 
@@ -7647,19 +7878,19 @@ place would fail both ways — the header would carry an absolute
 checkout path, and the sidecar would be written beside the doc, into
 the corpus.
 
-The same tangle may *seed* the overlay. A README that links
+The same tangle may *write the first draft of* the overlay. A README that links
 `CONTRIBUTING.md` links an overlay path — one the public side owns and
 that does not exist on a first projection — so the publication doc may
 carry further chunks routed to declared overlay paths
 (`{#contributing file="CONTRIBUTING.md"}`), and the projector writes
 each one only when the path is absent. Absent is the whole rule: a
-seed is a first draft handed to the public side, and from the moment
+first draft is handed to the public side, and from the moment
 it exists the projector never touches it again — an existing file at
 the path is put back over the tangle's output here, and on a
 re-projection the stash restore does the same for anything the
-public side kept. A seed also loses its `@generated` header line: the
+public side kept. A first draft also loses its `@generated` header line: the
 public side owns the file, and the projection's own
-`tools/x0k-guard-generated` keys on exactly that line, so a seed that
+`tools/x0k-guard-generated` keys on exactly that line, so a first draft that
 kept it would refuse the overlay's first contribution. Outputs are
 checked against the declared set — `README.md` plus the overlay, an
 exact path or a path under an overlay directory — and anything else
@@ -7675,7 +7906,7 @@ and no others — and the projector writes it once per scheme, as
 `x0k:palette` bound in; the unbound file never ships. That is what keeps a
 theme change a change to one block: the palette moves, and every
 diagram, icon and page follows on the next projection. A diagram that
-carried its colours as literals would be a seed instead, owned by the
+carried its colours as literals would be a first draft instead, owned by the
 public side from its first projection and left behind by every palette
 after it. A role the palette does not carry refuses, naming the
 reference, and so does a diagram in a publication with no palette.
@@ -7694,7 +7925,7 @@ the policy itself.
 ```rust {#tangle-readme}
 /// Tangle the publication doc's own tangle configuration into the projection:
 /// its `root: README.md` chunk becomes `<output_dir>/README.md`, and any
-/// chunk routed (`file="…"`) to a declared overlay path seeds that path
+/// chunk routed (`file="…"`) to a declared overlay path writes that path
 /// when it is absent, any chunk routed to `assets/diagrams/<stem>.svg`
 /// is bound to `palette` once per scheme, and a chunk routed to `deny.toml`
 /// is the publication's supply-chain policy. The doc is copied to its corpus-relative path inside
@@ -7794,7 +8025,7 @@ fn tangle_publication_doc(
         .collect();
     let readme = Path::new("README.md");
     // A publication may tangle root-level Markdown: the README, a declared
-    // overlay seed like CONTRIBUTING.md, and corpus-owned guidance such as
+    // overlay first draft like CONTRIBUTING.md, and corpus-owned guidance such as
     // AGENTS.md. One-level guides/*.md are also authored here, and
     // `npm/README.md` when a wrapper is declared; every other package path
     // remains the projector's job and never the document's.
@@ -7829,7 +8060,7 @@ fn tangle_publication_doc(
             outputs
         );
     }
-    // Only a declared overlay path is *seeded*: the public side owns it from the
+    // Only a declared overlay path is *written once*: the public side owns it from the
     // moment it exists, so the `@generated` line comes off and a prior version
     // wins. Everything else the publication tangles — the README, AGENTS.md —
     // stays corpus-owned and is rewritten on every projection, header and all,
@@ -7841,7 +8072,7 @@ fn tangle_publication_doc(
             tracing::info!(path = %seed.display(), "region_repo.overlay.seed_kept");
             continue;
         }
-        // The public side owns a seed from the moment it exists; the
+        // The public side owns a first draft from the moment it exists; the
         // `@generated` line would make the guard refuse its first edit.
         let text = std::fs::read_to_string(&path)?;
         let body = match text.split_once('\n') {
@@ -10021,12 +10252,12 @@ the declared targets, one gather-and-attach job, and a publish job that
 declines rather than fails when the registry token is absent — a
 repository that has never set one still cuts binary releases.
 
-<a name="chunk-release-workflow-text"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#release-workflow-text`</sub>
+<a name="chunk-release-workflow-text"></a><sub>[`src/region_repo/release_workflow.rs`](../../crates/x0k-tangle/src/region_repo/release_workflow.rs) · `#release-workflow-text`</sub>
 
-```rust {#release-workflow-text}
+```rust {#release-workflow-text file="src/region_repo/release_workflow.rs"}
 /// `.github/workflows/release.yml` — the forge wrapper over
 /// `tools/release-artifacts`, with `{matrix}` the declared targets.
-const RELEASE_WORKFLOW: &str = r#"name: release
+pub(super) const RELEASE_WORKFLOW: &str = r###"name: release
 on:
   push:
     tags: ["{tag_prefix}*"]
@@ -10112,14 +10343,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            VERSION="${TAG#{tag_prefix}}"
+            NOTES=$(mktemp)
+            trap 'rm -f "$NOTES"' EXIT
+            if [ -f CHANGELOG.md ]; then
+              awk -v v="$VERSION" '
+                index($0, "## [" v "]") == 1 || index($0, "## " v " ") == 1 || $0 == "## " v { in_section=1; next }
+                in_section && /^## / { exit }
+                in_section { print }
+              ' CHANGELOG.md > "$NOTES"
+            fi
+            if grep -q '[^[:space:]]' "$NOTES" 2>/dev/null; then
+              gh release create "$TAG" --title "$TAG" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes
+            fi
+          fi
           gh release upload "$TAG" dist/* --clobber
-{npm_job}"#;
+{npm_job}"###;
 
 /// The wrapper's publish job, appended to the workflow when the publication
 /// declares an npm package.
-const NPM_PUBLISH_JOB: &str = r#"  npm:
+pub(super) const NPM_PUBLISH_JOB: &str = r#"  npm:
     needs: release
     runs-on: ubuntu-latest
     permissions:
@@ -10716,18 +10962,20 @@ const CI_PURPOSE_DOCUMENTS: &str = r#"# Forge-agnostic CI for this projected rep
 
 /// The Cargo half: build, test, lint, document.
 const CI_CARGO_STEPS: &str = r#"# `--locked`: Cargo.lock is committed, and a lock cargo would rewrite is
-# drift the diff below must see, not silently absorb.
-cargo build --workspace --locked
-cargo test --workspace --locked
+# drift the diff below must see, not silently absorb. Each step covers the
+# workspace's default members: a crate the manifest leaves out of
+# `default-members` ships, and is built where its system libraries are.
+cargo build --locked
+cargo test --locked
 # Lints, warnings denied. Two defect classes this closes. First, an item newer
 # than the `rust-version` the manifests declare: clippy's `incompatible_msrv`
 # is the only thing in this repository that checks that claim, so without this
 # step the MSRV is a comment. Second, ordinary lint rot in code a reader is
 # invited to read as documentation.
-cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 # The prose ships as the crate documentation, so a link in it that resolves to
 # nothing is a broken promise, not a cosmetic warning.
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
 "#;
 
 /// The released tangler, for a projection that does not carry its source.
@@ -11105,6 +11353,17 @@ mod tests {
     use super::*;
 
     const HOLDER: Option<&str> = Some("0k.computer");
+
+    /// A chapter whose crate directory holds no Cargo manifest, a web
+    /// package's say, has no manifest to project, and crosses as it is.
+    #[test]
+    fn a_chapter_no_cargo_crate_owns_has_no_manifest_to_project() {
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(out.path().join("apps/page")).unwrap();
+        let text = "# A page\n\n```typescript {#entry file=\"src/page.ts\"}\nexport {};\n```\n";
+        let projected = project_manifest_chunk(text, "implementation/page.md", Some("apps/page"), "Cargo.toml", out.path()).unwrap();
+        assert_eq!(projected, text);
+    }
 
     fn uris(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -15312,7 +15571,7 @@ fn install_sh_refuses_a_machine_the_release_does_not_carry() {
 
 ## Composing the module
 
-<a name="chunk-root"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#root` · assembles [module-doc](#chunk-module-doc) · [uses](#chunk-uses) · [constants](#chunk-constants) · [options](#chunk-options) · [report](#chunk-report) · [module-version-source](#chunk-module-version-source) · [license-source](#chunk-license-source) · [proofs](#chunk-proofs) · [project-publication-repo](#chunk-project-publication-repo) · [overlay-paths](#chunk-overlay-paths) · [build-policy](#chunk-build-policy) · [previous-provenance-field](#chunk-previous-provenance-field) · [overlay-stash](#chunk-overlay-stash) · [restore-overlay](#chunk-restore-overlay) · [clear-regenerated-region](#chunk-clear-regenerated-region) · [member-names](#chunk-member-names) · [header-literal](#chunk-header-literal) · [manifest-readers](#chunk-manifest-readers) · [source-package-roots](#chunk-source-package-roots) · [vendor-crate](#chunk-vendor-crate) · [rewrite-vendored-manifest](#chunk-rewrite-vendored-manifest) · [sever-doc-links](#chunk-sever-doc-links) · [demote-in-chapters](#chunk-demote-in-chapters) · [demote-in-unowned-sources](#chunk-demote-in-unowned-sources) · [severed-items](#chunk-severed-items) · [demote-severed-links](#chunk-demote-severed-links) · [vocab-module](#chunk-vocab-module) · [modules-rel-dir](#chunk-modules-rel-dir) · [collection-vocabulary](#chunk-collection-vocabulary) · [mirrored-sources](#chunk-mirrored-sources) · [carried-files](#chunk-carried-files) · [discover-literate-docs-fn](#chunk-discover-literate-docs-fn) · [copy-literate-docs](#chunk-copy-literate-docs) · [copy-sidecar](#chunk-copy-sidecar) · [doc-selection](#chunk-doc-selection) · [resolve-named-document](#chunk-resolve-named-document) · [project-named-documents](#chunk-project-named-documents) · [section-document](#chunk-section-document) · [write-projected-documents](#chunk-write-projected-documents) · [declare-undeclared-prefixes](#chunk-declare-undeclared-prefixes) · [affordance-closure](#chunk-affordance-closure) · [affordance-record](#chunk-affordance-record) · [affordance-records](#chunk-affordance-records) · [run-proofs](#chunk-run-proofs) · [affordance-table](#chunk-affordance-table) · [icons](#chunk-icons) · [emit-workspace-manifest](#chunk-emit-workspace-manifest) · [license-files](#chunk-license-files) · [emit-licenses](#chunk-emit-licenses) · [generate-lockfile](#chunk-generate-lockfile) · [tangle-readme](#chunk-tangle-readme) · [write-readme-contents](#chunk-write-readme-contents) · [ci-plan](#chunk-ci-plan) · [emit-ci-and-guard](#chunk-emit-ci-and-guard) · [prebuilt-decl](#chunk-prebuilt-decl) · [prebuilt-table](#chunk-prebuilt-table) · [prebuilt-header-types](#chunk-prebuilt-header-types) · [prebuilt-summary](#chunk-prebuilt-summary) · [prebuilt-plan](#chunk-prebuilt-plan) · [resolve-prebuilt-fn](#chunk-resolve-prebuilt-fn) · [crate-binaries](#chunk-crate-binaries) · [github-project](#chunk-github-project) · [emit-prebuilt](#chunk-emit-prebuilt) · [emit-npm-wrapper](#chunk-emit-npm-wrapper) · [npm-manifest](#chunk-npm-manifest) · [npm-check-script](#chunk-npm-check-script) · [release-workflow](#chunk-release-workflow) · [installer-script](#chunk-installer-script) · [emit-provenance](#chunk-emit-provenance) · [current-corpus-rev](#chunk-current-corpus-rev) · [current-corpus-commit](#chunk-current-corpus-commit) · [git-run-and-commit](#chunk-git-run-and-commit) · [projection-message](#chunk-projection-message) · [git-init-and-reproject](#chunk-git-init-and-reproject) · [license-texts](#chunk-license-texts) · [ci-script](#chunk-ci-script) · [deny-config](#chunk-deny-config) · [toolchain-file](#chunk-toolchain-file) · [workflow-wrappers](#chunk-workflow-wrappers) · [guard-script](#chunk-guard-script) · [mkdocs-hook-text](#chunk-mkdocs-hook-text) · [release-script](#chunk-release-script) · [release-vendor-script](#chunk-release-vendor-script) · [npm-check-text](#chunk-npm-check-text) · [npm-resolve-text](#chunk-npm-resolve-text) · [npm-install-text](#chunk-npm-install-text) · [npm-shim-text](#chunk-npm-shim-text) · [npm-pin-text](#chunk-npm-pin-text) · [npm-test-text](#chunk-npm-test-text) · [release-workflow-text](#chunk-release-workflow-text) · [installer-text](#chunk-installer-text) · [installer-step-text](#chunk-installer-step-text) · [tests](#chunk-tests)</sub>
+<a name="chunk-root"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#root` · assembles [module-doc](#chunk-module-doc) · [uses](#chunk-uses) · [constants](#chunk-constants) · [options](#chunk-options) · [report](#chunk-report) · [module-version-source](#chunk-module-version-source) · [license-source](#chunk-license-source) · [proofs](#chunk-proofs) · [project-publication-repo](#chunk-project-publication-repo) · [overlay-paths](#chunk-overlay-paths) · [build-policy](#chunk-build-policy) · [previous-provenance-field](#chunk-previous-provenance-field) · [overlay-stash](#chunk-overlay-stash) · [restore-overlay](#chunk-restore-overlay) · [clear-regenerated-region](#chunk-clear-regenerated-region) · [member-names](#chunk-member-names) · [header-literal](#chunk-header-literal) · [manifest-readers](#chunk-manifest-readers) · [source-package-roots](#chunk-source-package-roots) · [vendor-crate](#chunk-vendor-crate) · [rewrite-vendored-manifest](#chunk-rewrite-vendored-manifest) · [sever-doc-links](#chunk-sever-doc-links) · [demote-in-chapters](#chunk-demote-in-chapters) · [demote-in-unowned-sources](#chunk-demote-in-unowned-sources) · [severed-items](#chunk-severed-items) · [demote-severed-links](#chunk-demote-severed-links) · [vocab-module](#chunk-vocab-module) · [modules-rel-dir](#chunk-modules-rel-dir) · [collection-vocabulary](#chunk-collection-vocabulary) · [mirrored-sources](#chunk-mirrored-sources) · [carried-files](#chunk-carried-files) · [discover-literate-docs-fn](#chunk-discover-literate-docs-fn) · [copy-literate-docs](#chunk-copy-literate-docs) · [copy-sidecar](#chunk-copy-sidecar) · [doc-selection](#chunk-doc-selection) · [resolve-named-document](#chunk-resolve-named-document) · [project-named-documents](#chunk-project-named-documents) · [section-document](#chunk-section-document) · [write-projected-documents](#chunk-write-projected-documents) · [declare-undeclared-prefixes](#chunk-declare-undeclared-prefixes) · [affordance-closure](#chunk-affordance-closure) · [affordance-record](#chunk-affordance-record) · [affordance-records](#chunk-affordance-records) · [run-proofs](#chunk-run-proofs) · [affordance-table](#chunk-affordance-table) · [icons](#chunk-icons) · [license-files](#chunk-license-files) · [emit-licenses](#chunk-emit-licenses) · [generate-lockfile](#chunk-generate-lockfile) · [tangle-readme](#chunk-tangle-readme) · [write-readme-contents](#chunk-write-readme-contents) · [ci-plan](#chunk-ci-plan) · [emit-ci-and-guard](#chunk-emit-ci-and-guard) · [prebuilt-decl](#chunk-prebuilt-decl) · [prebuilt-table](#chunk-prebuilt-table) · [prebuilt-header-types](#chunk-prebuilt-header-types) · [prebuilt-summary](#chunk-prebuilt-summary) · [prebuilt-plan](#chunk-prebuilt-plan) · [resolve-prebuilt-fn](#chunk-resolve-prebuilt-fn) · [crate-binaries](#chunk-crate-binaries) · [github-project](#chunk-github-project) · [emit-prebuilt](#chunk-emit-prebuilt) · [emit-npm-wrapper](#chunk-emit-npm-wrapper) · [npm-manifest](#chunk-npm-manifest) · [npm-check-script](#chunk-npm-check-script) · [release-workflow](#chunk-release-workflow) · [installer-script](#chunk-installer-script) · [emit-provenance](#chunk-emit-provenance) · [current-corpus-rev](#chunk-current-corpus-rev) · [current-corpus-commit](#chunk-current-corpus-commit) · [git-run-and-commit](#chunk-git-run-and-commit) · [projection-message](#chunk-projection-message) · [git-init-and-reproject](#chunk-git-init-and-reproject) · [license-texts](#chunk-license-texts) · [ci-script](#chunk-ci-script) · [deny-config](#chunk-deny-config) · [toolchain-file](#chunk-toolchain-file) · [workflow-wrappers](#chunk-workflow-wrappers) · [guard-script](#chunk-guard-script) · [mkdocs-hook-text](#chunk-mkdocs-hook-text) · [release-script](#chunk-release-script) · [release-vendor-script](#chunk-release-vendor-script) · [npm-check-text](#chunk-npm-check-text) · [npm-resolve-text](#chunk-npm-resolve-text) · [npm-install-text](#chunk-npm-install-text) · [npm-shim-text](#chunk-npm-shim-text) · [npm-pin-text](#chunk-npm-pin-text) · [npm-test-text](#chunk-npm-test-text) · [installer-text](#chunk-installer-text) · [installer-step-text](#chunk-installer-step-text) · [tests](#chunk-tests)</sub>
 
 ```rust {#root}
 <<module-doc>>
@@ -15408,8 +15667,6 @@ fn install_sh_refuses_a_machine_the_release_does_not_carry() {
 
 <<icons>>
 
-<<emit-workspace-manifest>>
-
 <<license-files>>
 
 <<emit-licenses>>
@@ -15494,7 +15751,6 @@ fn install_sh_refuses_a_machine_the_release_does_not_carry() {
 
 <<npm-test-text>>
 
-<<release-workflow-text>>
 
 <<installer-text>>
 
@@ -16037,36 +16293,180 @@ impl OrganizedRoots {
     }
 }
 
-fn organized_path(path: &Path, crates: &[String], roots: &OrganizedRoots) -> PathBuf {
-    if path == Path::new("x0k-ontology/ontology/overview.svg")
-        || path == Path::new("ontology/overview.svg") {
-        return PathBuf::from("assets/diagrams/vocabulary.svg");
-    }
-    if let Ok(tail) = path.strip_prefix(&roots.implementation) {
-        return Path::new("implementation").join(tail);
-    }
-    for (source, destination) in &roots.moves {
-        if let Ok(tail) = path.strip_prefix(source) { return Path::new(destination).join(tail); }
-    }
-    if path == Path::new("CONTRIBUTING.md") { return PathBuf::from("guides/CONTRIBUTING.md"); }
-    if crates.iter().any(|name| path.starts_with(name)) { return Path::new("crates").join(path); }
-    path.to_path_buf()
+```
+
+### Where a projected link lands
+
+Every Markdown link in the projected tree passes through one place,
+`region_repo/projected_links.rs`, after the relayout has planned where each
+file goes. A relative link whose target the projection holds is followed to
+that file's new home. A relative link whose target it does not hold would be
+dead on the forge, and lands somewhere else:
+
+- **on the target's public page**, when another publication ships that file
+  whole: one that is accepted, published for the public, and names its
+  `x0k:repository`. The page is the file at the path that publication's own
+  layout gives it, on its `x0k:publishBranch`, or on the repository's default
+  branch (`HEAD`) when it states none. A publication that only names a
+  section of the file ships no copy of the whole, and gives no page;
+- **as its own text** otherwise: the link is removed and its words stay. A
+  file only a proposed publication names, a file in no publication, and a
+  file the corpus does not hold all read this way.
+
+Nothing else is a public copy. The corpus itself is private, and no URL is
+written that a publication does not state. A target the published side owns
+(`x0k:overlay`) counts as held. A link in raw HTML whose target is published
+elsewhere gets its page; one with no page is left as written, since its
+words cannot be told from its markup. A link in code is not a link.
+
+The publish step checks the result rather than trusting the rewrite:
+`dead_links` reads every Markdown file the finished tree holds and names
+each relative link whose target the tree lacks, and `publish-repo` refuses
+a projection that has one before it builds. It covers what the rewrite
+does not reach: a file written after the relayout, a raw HTML link with no
+page, a projection in the canonical layout.
+
+<a name="chunk-projected-links"></a><sub>[`src/region_repo/projected_links.rs`](../../crates/x0k-tangle/src/region_repo/projected_links.rs) · `#projected-links`</sub>
+
+```rust {#projected-links file="src/region_repo/projected_links.rs"}
+//! Every Markdown link the organized layout carries, made to land: on the
+//! file's new home when the projection holds it, else on its page in the
+//! public repository of the publication that ships it, else as its text.
+
+use super::*;
+
+/// What a link may reach: the files the projection holds, at their published
+/// paths; the paths the published side owns; and each corpus file another
+/// publication publishes whole, by its corpus path, with its public page.
+#[derive(Default)]
+pub(super) struct Reach {
+    held: BTreeSet<PathBuf>,
+    overlay: Vec<String>,
+    published: BTreeMap<PathBuf, String>,
 }
 
-fn normalized_relative(path: &Path) -> Option<PathBuf> {
-    let mut result = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::Normal(value) => result.push(value),
-            std::path::Component::CurDir => {},
-            std::path::Component::ParentDir => { if !result.pop() { return None; } },
-            _ => return None,
+/// Where one relative link lands.
+enum Landing {
+    /// A file the projection holds, relative to the linking file's new home.
+    Moved(String),
+    /// The file's page in another publication's public repository.
+    Published(String),
+    /// Nowhere: the link becomes its text.
+    Text,
+}
+
+impl Reach {
+    /// The pages the collection's other publications give: every
+    /// publication document under the layout's publication directories that
+    /// is accepted, published for the public and names its repository,
+    /// except `own`, contributes each document it publishes whole. A
+    /// publication whose members do not resolve is skipped and logged: it is
+    /// that publication's defect, never this projection's refusal.
+    pub(super) fn read(workspace: &Path, layout: &CorpusLayout, vocabulary: &Vocabulary, own: &str, overlay: &[String]) -> Reach {
+        let roots = OrganizedRoots::of(layout);
+        let mut documents = BTreeSet::new();
+        for dir in layout.decision_search_dirs("publication") {
+            for entry in walkdir::WalkDir::new(workspace.join(dir)).into_iter().filter_map(|e| e.ok()) {
+                if entry.path().extension().is_some_and(|ext| ext == "md") { documents.insert(entry.into_path()); }
+            }
+        }
+        let mut published = BTreeMap::new();
+        for path in documents {
+            let Some((env, _)) = std::fs::read_to_string(&path).ok().and_then(|text| vocabulary.read(&text).ok()) else { continue };
+            let public = env.edges.get("x0k:publishedFor").into_iter().flatten()
+                .any(|audience| audience == "x0k:actor/public-internet" || audience == "x0k:audience/public");
+            let accepted = env.status.map(|s| s.as_str()) == Some("accepted");
+            let repository = header_literal(&env, "x0k:repository").filter(|url| url.starts_with("https://"));
+            let (Some(repository), true, true) = (repository, public, accepted) else { continue };
+            if env.doc_type != DocType::Publication || env.id == own { continue; }
+            let branch = header_literal(&env, "x0k:publishBranch").unwrap_or_else(|| "HEAD".to_string());
+            let organized = organized_repository_layout(&env).unwrap_or(false);
+            let members = match member_names(env.edges.get("x0k:publishes"), "publishes", vocabulary) {
+                Ok(members) => members,
+                Err(e) => { tracing::warn!(publication = %env.id, error = %e, "region_repo.links.publication_skipped"); continue }
+            };
+            for selection in members.documents.iter().filter(|s| s.id.fragment.is_none()) {
+                let Ok(found) = resolve_named_document(workspace, layout, vocabulary, selection) else {
+                    tracing::warn!(publication = %env.id, document = %selection.reference, "region_repo.links.document_unresolved");
+                    continue;
+                };
+                let corpus = found.strip_prefix(workspace).unwrap_or(&found).to_path_buf();
+                let at = if organized { organized_path(&corpus, &[], &roots) } else { corpus.clone() };
+                let page = format!("{}/blob/{branch}/{}", repository.trim_end_matches('/'), at.to_string_lossy());
+                published.entry(corpus).or_insert(page);
+            }
+        }
+        Reach { held: BTreeSet::new(), overlay: overlay.to_vec(), published }
+    }
+
+    /// The same reach, holding `files`: the projection's paths after the relayout.
+    pub(super) fn holding<'a>(&self, files: impl Iterator<Item = &'a PathBuf>) -> Reach {
+        Reach { held: files.cloned().collect(), overlay: self.overlay.clone(), published: self.published.clone() }
+    }
+
+    /// Does the projection hold `path`, as a file, a directory of files, or a
+    /// path the published side owns?
+    fn holds(&self, path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        self.held.range(path.to_path_buf()..).next().is_some_and(|first| first.starts_with(path))
+            || self.overlay.iter().any(|o| match o.strip_suffix('/') {
+                Some(dir) => text == dir || text.starts_with(o.as_str()),
+                None => text == o.as_str(),
+            })
+    }
+
+    /// Where `target`, written in the file at `old` before the relayout and
+    /// at `new` after it, lands; `None` for a link that is not relative.
+    fn land(&self, target: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> Option<Landing> {
+        if target.starts_with(['#', '/']) || target.contains(':') { return None; }
+        let end = target.find(['#', '?']).unwrap_or(target.len());
+        if end == 0 { return None; }
+        let resolved = normalized_relative(&old.parent().unwrap_or(Path::new("")).join(&target[..end]));
+        if let Some(resolved) = &resolved {
+            if self.holds(&organized_path(resolved, crates, roots)) {
+                return organized_link(target, old, new, crates, roots).map(Landing::Moved);
+            }
+            if let Some(page) = self.published.get(resolved) {
+                tracing::info!(file = %new.display(), target, page = %page, "region_repo.link.published_elsewhere");
+                return Some(Landing::Published(format!("{page}{}", &target[end..])));
+            }
+        }
+        tracing::info!(file = %new.display(), target, "region_repo.link.unlinked");
+        Some(Landing::Text)
+    }
+}
+
+/// Every relative link or image in a Markdown file under `root` whose
+/// target the tree does not hold, as `file -> target`, in path order. A
+/// target that climbs out of the tree is dead: a forge serves nothing above
+/// a repository. A link in code is not a link.
+pub(crate) fn dead_links(root: &Path) -> Result<Vec<String>> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut dead = Vec::new();
+    let walk = walkdir::WalkDir::new(root).sort_by_file_name().into_iter()
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "target" | "node_modules")));
+    for entry in walk {
+        let entry = entry?;
+        let rel = entry.path().strip_prefix(root)?;
+        if !entry.file_type().is_file() || rel.extension().is_none_or(|ext| ext != "md") { continue; }
+        let text = std::fs::read_to_string(entry.path()).with_context(|| format!("reading {}", entry.path().display()))?;
+        for event in Parser::new_ext(&text, pulldown_cmark::Options::all()) {
+            let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else { continue };
+            if dest_url.is_empty() || dest_url.starts_with('#') || dest_url.contains(':') { continue; }
+            let path = &dest_url[..dest_url.find(['#', '?']).unwrap_or(dest_url.len())];
+            let target = match path.strip_prefix('/') {
+                Some(from_root) => normalized_relative(Path::new(from_root)),
+                None => normalized_relative(&rel.parent().unwrap_or(Path::new("")).join(path)),
+            };
+            if !target.is_some_and(|target| root.join(target).exists()) {
+                dead.push(format!("{} -> {dest_url}", rel.display()));
+            }
         }
     }
-    Some(result)
+    Ok(dead)
 }
 
-fn organized_link(target: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> Option<String> {
+pub(super) fn organized_link(target: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> Option<String> {
     if target.starts_with(['#', '/']) || target.contains(':') { return None; }
     let end = target.find(['#', '?']).unwrap_or(target.len());
     let path = &target[..end];
@@ -16080,7 +16480,7 @@ fn organized_link(target: &str, old: &Path, new: &Path, crates: &[String], roots
 /// Preserve descriptors and whitespace, rewriting only each candidate URL.
 /// URL tokens can contain commas (notably data URLs); only trailing commas
 /// terminate a descriptor-free candidate.
-fn organized_srcset(value: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> String {
+pub(super) fn organized_srcset(value: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> String {
     let bytes = value.as_bytes();
     let mut cursor = 0;
     let mut edits = Vec::new();
@@ -16114,29 +16514,53 @@ fn organized_srcset(value: &str, old: &Path, new: &Path, crates: &[String], root
 }
 
 /// Operate on parsed Markdown links, reference definitions and rendered HTML.
-/// Code blocks and code spans are not URL-bearing document markup.
-fn organized_markdown(text: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots) -> String {
-    use pulldown_cmark::{Event, Parser, Tag};
+/// Code blocks and code spans are not URL-bearing document markup. With a
+/// `reach`, a link the projection does not hold lands as [`Reach`] says;
+/// without one, every link is followed to its new home.
+pub(super) fn organized_markdown(text: &str, old: &Path, new: &Path, crates: &[String], roots: &OrganizedRoots, reach: Option<&Reach>) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let land = |target: &str| match reach {
+        Some(reach) => reach.land(target, old, new, crates, roots),
+        None => organized_link(target, old, new, crates, roots).map(Landing::Moved),
+    };
     let parser = Parser::new_ext(text, pulldown_cmark::Options::all());
     let mut edits: BTreeMap<usize, (usize, String)> = BTreeMap::new();
     for (_, definition) in parser.reference_definitions().iter() {
         let span = definition.span.clone();
         let slice = &text[span.clone()];
         if let Some(start) = slice.find("]:").and_then(|at| slice[at+2..].find(definition.dest.as_ref()).map(|p| at+2+p)) {
-            if let Some(value) = organized_link(&definition.dest, old, new, crates, roots) {
+            // A definition that lands nowhere stays; each link using it becomes its text.
+            if let Some(Landing::Moved(value) | Landing::Published(value)) = land(&definition.dest) {
                 edits.insert(span.start+start, (span.start+start+definition.dest.len(), value));
             }
         }
     }
+    // Each open link or image: its whole span, the span of what it encloses,
+    // and whether it becomes that text.
+    let mut open: Vec<(std::ops::Range<usize>, Option<std::ops::Range<usize>>, bool)> = Vec::new();
     for (event, span) in parser.into_offset_iter() {
+        if let Event::End(TagEnd::Link | TagEnd::Image) = event {
+            let Some((whole, inner, unlinked)) = open.pop() else { continue };
+            if unlinked {
+                edits.retain(|start, _| !whole.contains(start));
+                let words = inner.map(|inner| text[inner].to_string()).unwrap_or_default();
+                edits.insert(whole.start, (whole.end, words));
+            }
+            continue;
+        }
+        if let Some((_, inner, _)) = open.last_mut() {
+            *inner = Some(match inner.take() { Some(r) => r.start.min(span.start)..r.end.max(span.end), None => span.clone() });
+        }
         match event {
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 let slice = &text[span.clone()];
-                if let Some(start) = slice.find("](").and_then(|at| slice[at+2..].find(dest_url.as_ref()).map(|p| at+2+p)) {
-                    if let Some(value) = organized_link(&dest_url, old, new, crates, roots) {
-                        edits.insert(span.start+start, (span.start+start+dest_url.len(), value));
+                let landing = land(&dest_url);
+                if let Some(Landing::Moved(value) | Landing::Published(value)) = &landing {
+                    if let Some(start) = slice.find("](").and_then(|at| slice[at+2..].find(dest_url.as_ref()).map(|p| at+2+p)) {
+                        edits.insert(span.start+start, (span.start+start+dest_url.len(), value.clone()));
                     }
                 }
+                open.push((span, None, matches!(landing, Some(Landing::Text))));
             }
             Event::Html(_) | Event::InlineHtml(_) => {
                 let slice = &text[span.clone()];
@@ -16151,7 +16575,9 @@ fn organized_markdown(text: &str, old: &Path, new: &Path, crates: &[String], roo
                             let target = &slice[start..end];
                             let value = if attribute == "srcset" {
                                 Some(organized_srcset(target, old, new, crates, roots))
-                            } else { organized_link(target, old, new, crates, roots) };
+                            } else {
+                                match land(target) { Some(Landing::Moved(v) | Landing::Published(v)) => Some(v), _ => None }
+                            };
                             if let Some(value) = value { edits.insert(span.start+start, (span.start+end, value)); }
                             offset = end+1;
                         }
@@ -16166,9 +16592,35 @@ fn organized_markdown(text: &str, old: &Path, new: &Path, crates: &[String], roo
     result
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The publish step's check names each relative link the tree cannot
+    /// serve, a climb out of the tree included, and nothing in code.
+    #[test]
+    fn dead_links_names_each_relative_link_the_tree_lacks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("README.md"), "[here](docs/a.md#top) [gone](docs/b.md) ![pic](/docs/c.png)\n").unwrap();
+        std::fs::write(root.join("docs/a.md"), "[up](../README.md) [out](../../x.md) [web](https://example.com) `[code](no.md)`\n\n```\n[fence](no.md)\n```\n").unwrap();
+        assert_eq!(dead_links(root).unwrap(), vec!["README.md -> docs/b.md", "README.md -> /docs/c.png", "docs/a.md -> ../../x.md"]);
+        std::fs::write(root.join("docs/b.md"), "").unwrap();
+        std::fs::write(root.join("docs/c.png"), "").unwrap();
+        std::fs::write(root.join("docs/a.md"), "[up](../README.md)\n").unwrap();
+        assert_eq!(dead_links(root).unwrap(), Vec::<String>::new());
+    }
+}
+```
+
+<a name="chunk-organized-layout-2"></a><sub>[`src/region_repo.rs`](../../crates/x0k-tangle/src/region_repo.rs) · `#organized-layout` · continues</sub>
+
+```rust {#organized-layout file="src/region_repo.rs"}
+
 fn organize_repository(
     root: &Path, report: &mut RepoProjectReport,
-    path_map: &mut BTreeMap<String, String>, layout: &CorpusLayout,
+    path_map: &mut BTreeMap<String, String>, layout: &CorpusLayout, reach: &Reach,
 ) -> Result<()> {
     let implementation = layout.implementation_root();
     let roots = OrganizedRoots::of(layout);
@@ -16187,6 +16639,7 @@ fn organize_repository(
             }
         }
     }
+    let reach = reach.holding(files.keys());
     // Capture bytes first, making prefix moves and already-organized assets safe.
     let captured: Vec<_> = files.iter().map(|(new, old)|
         Ok((old.clone(), new.clone(), std::fs::read(root.join(old))?))).collect::<Result<_>>()?;
@@ -16201,7 +16654,8 @@ fn organize_repository(
     let manifest_path = root.join("Cargo.toml");
     if manifest_path.is_file() {
         let mut workspace = std::fs::read_to_string(&manifest_path)?.parse::<toml_edit::DocumentMut>()?;
-        if let Some(members) = workspace["workspace"]["members"].as_array_mut() {
+        for key in ["members", "default-members"] {
+            let Some(members) = workspace["workspace"].get_mut(key).and_then(|m| m.as_array_mut()) else { continue };
             for member in members.iter_mut() {
                 if let Some(name) = member.as_str() { *member = toml_edit::Value::from(map(Path::new(name)).to_string_lossy().to_string()); }
             }
@@ -16209,7 +16663,7 @@ fn organize_repository(
         std::fs::write(manifest_path, workspace.to_string())?;
     }
     for package in &crates {
-        let old = Path::new(package).join("Cargo.toml");
+        let old = Path::new(dir_of(&report.crate_dirs, package)).join("Cargo.toml");
         let new = map(&old);
         let path = root.join(&new);
         let mut manifest = std::fs::read_to_string(&path)?.parse::<toml_edit::DocumentMut>()?;
@@ -16227,12 +16681,14 @@ fn organize_repository(
     for (old, new, bytes) in &captured {
         if new.extension().is_none_or(|ext| ext != "md") { continue; }
         let text = String::from_utf8(bytes.clone()).context("Markdown must be UTF-8")?;
-        let mut text = organized_markdown(&text, old, new, &crates, &roots);
+        let mut text = organized_markdown(&text, old, new, &crates, &roots, Some(&reach));
         if let Ok(parsed) = parse_document(&text) {
             if let Some(package) = parsed.tangle_crate.as_deref() {
                 let projected = map(Path::new(package)).to_string_lossy().to_string();
                 text = relocate_chapter_crate(&text, Some(&projected))?;
-                text = project_manifest_chunk(&text, &old.to_string_lossy(), Some(&projected), root)?;
+                for target in manifest_targets(&report.crate_dirs, Some(package)) {
+                    text = project_manifest_chunk(&text, &old.to_string_lossy(), Some(&projected), &target, root)?;
+                }
             }
         }
         std::fs::write(root.join(new), text)?;
@@ -16354,7 +16810,7 @@ mod organized_layout_tests {
              <img src=\"../../../../affordances/demo-light.svg\">\n\
              {tick}[code](../../../../demo/src/lib.rs){tick}\n\
              {tick}{tick}{tick}md\n[example](../../../../demo/src/lib.rs)\n{tick}{tick}{tick}\n");
-        let mapped = organized_markdown(&source, old, new, &crates, implementation);
+        let mapped = organized_markdown(&source, old, new, &crates, implementation, None);
         assert!(mapped.contains("[crate](../../crates/demo/src/lib.rs#part)"), "{mapped}");
         assert!(mapped.contains("[r]: ../../crates/demo/Cargo.toml"), "{mapped}");
         assert!(mapped.contains("src=\"../../assets/icons/demo-light.svg\""), "{mapped}");
@@ -16369,7 +16825,7 @@ mod organized_layout_tests {
         let new = Path::new("implementation/demo/page.md");
         let implementation = &OrganizedRoots::outside(Path::new("corpora/x0k/implementation"));
         let source = "<source srcset=\"../../../../affordances/a.svg 1x, ../../../../affordances/b.svg 2x\">";
-        let mapped = organized_markdown(source, old, new, &[], implementation);
+        let mapped = organized_markdown(source, old, new, &[], implementation, None);
         assert_eq!(mapped, "<source srcset=\"../../assets/icons/a.svg 1x, ../../assets/icons/b.svg 2x\">");
         let source = "data:image/svg+xml;base64,AAAA 1x, ../../../../affordances/b.svg 2x";
         assert_eq!(organized_srcset(source, old, new, &[], implementation),
@@ -16405,7 +16861,7 @@ mod organized_layout_tests {
         }
         let mut report = RepoProjectReport { crates: vec!["demo".to_string()], ..Default::default() };
         let layout = CorpusLayout::default();
-        let error = organize_repository(root, &mut report, &mut BTreeMap::new(), &layout).unwrap_err();
+        let error = organize_repository(root, &mut report, &mut BTreeMap::new(), &layout, &Reach::default()).unwrap_err();
         assert!(error.to_string().contains("collision"));
         assert_eq!(std::fs::read_to_string(root.join("demo/a")).unwrap(), "demo/a");
     }
@@ -16447,6 +16903,85 @@ fn organized_layout_retangles_and_preserves_canonical_source_mapping() {
     let second = tempfile::tempdir().unwrap();
     project(ws.path(), second.path()).unwrap();
     assert_eq!(std::fs::read(root.join("PROVENANCE.json")).unwrap(), std::fs::read(second.path().join("PROVENANCE.json")).unwrap());
+}
+```
+
+A published repository has no dead relative link. The pin projects a
+decision document whose prose links to four files: itself, a document
+another accepted public publication ships whole, a document only a
+proposed publication names, and a file the corpus does not hold. It then
+reads every Markdown file the projection holds, as a reader's renderer
+would, and asks each relative link's target of the tree. The checker is
+the test's own, not the projector's, so the projector cannot grade itself.
+
+<a name="chunk-projected-links-tests"></a><sub>[`tests/region_repo_modules.rs`](../../crates/x0k-tangle/tests/region_repo_modules.rs) · `#projected-links-tests`</sub>
+
+```rust {#projected-links-tests file="tests/region_repo_modules.rs"}
+
+/// Every relative link or image in a Markdown file under `root` whose
+/// target the tree does not hold, as `file -> target`. A target that climbs
+/// out of `root` is dead too: a forge serves nothing above the repository.
+fn dead_relative_links(root: &Path) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let root = root.canonicalize().unwrap();
+    let mut dead = Vec::new();
+    let walk = walkdir::WalkDir::new(&root).into_iter()
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "target")));
+    for entry in walk {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_none_or(|ext| ext != "md") { continue; }
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for event in Parser::new_ext(&text, pulldown_cmark::Options::all()) {
+            let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else { continue };
+            if dest_url.is_empty() || dest_url.starts_with('#') || dest_url.contains(':') { continue; }
+            let path = dest_url.split(['#', '?']).next().unwrap_or_default();
+            let target = match path.strip_prefix('/') {
+                Some(from_root) => root.join(from_root),
+                None => entry.path().parent().unwrap().join(path),
+            };
+            if !target.canonicalize().is_ok_and(|held| held.starts_with(&root)) {
+                dead.push(format!("{} -> {dest_url}", entry.path().strip_prefix(&root).unwrap().display()));
+            }
+        }
+    }
+    dead
+}
+
+/// A decision document `id` at `rel`, with nothing but its header and `body`.
+fn write_design(ws: &Path, rel: &str, id: &str, body: &str) {
+    std::fs::write(ws.join(rel), format!("# {id}\n\n```turtle folio:document\n{} a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\n{body}", turtle_id(id))).unwrap();
+}
+
+#[test]
+fn a_projected_link_to_a_file_outside_the_projection_lands_on_its_public_page_or_is_its_text() {
+    let ws = workspace(&[], true);
+    let corpus = ws.path().join("decisions/design/corpus");
+    let links = "See [the neighbour](neighbour.md#why), [the draft](draft.md), [nowhere](nowhere.md) and [itself](demo-design.md).\n";
+    let design = demo_design().replacen("Context this repository has no use for.\n", links, 1);
+    std::fs::write(ws.path().join(DESIGN_REL), design).unwrap();
+    write_design(ws.path(), "decisions/design/corpus/neighbour.md", "x0k:design/neighbour", "## Why\n\nA neighbour.\n");
+    write_design(ws.path(), "decisions/design/corpus/draft.md", "x0k:design/draft", "A draft.\n");
+    assert!(corpus.join("neighbour.md").is_file() && !corpus.join("nowhere.md").exists());
+    // Another publication ships the neighbour whole, accepted, for the public,
+    // in a repository it names; a proposed one names the draft.
+    let other = |id: &str, status: &str, repo: &str, member: &str| format!(
+        "# {id}\n\n```turtle folio:document\n{id} a x0k:Publication ;\n    x0k:status \"{status}\" ;\n    x0k:publishedFor actor:public-internet ;\n    x0k:repository \"{repo}\" ;\n    x0k:repositoryLayout \"organized\" ;\n    x0k:publishes {} .\n```\n",
+        turtle_id(member));
+    std::fs::write(ws.path().join("decisions/publications/elsewhere.md"),
+        other("publication:elsewhere", "accepted", "https://github.com/example/elsewhere", "x0k:design/neighbour")).unwrap();
+    std::fs::write(ws.path().join("decisions/publications/unready.md"),
+        other("publication:unready", "proposed", "https://github.com/example/unready", "x0k:design/draft")).unwrap();
+    let publication = publication_full(&["demo-crate"], &[], true, &["x0k:software-module/unshipped-crate"], &[DESIGN_ID]);
+    std::fs::write(ws.path().join(PUB_REL), with_statements(&publication, "    x0k:repositoryLayout \"organized\" ;\n")).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    project(ws.path(), out.path()).expect("projection");
+
+    assert_eq!(dead_relative_links(out.path()), Vec::<String>::new(), "a projected link lands nowhere");
+    let text = std::fs::read_to_string(out.path().join(DESIGN_REL)).unwrap();
+    assert!(text.contains(
+        "See [the neighbour](https://github.com/example/elsewhere/blob/HEAD/decisions/design/corpus/neighbour.md#why), \
+         the draft, nowhere and [itself](demo-design.md).\n"), "{text}");
 }
 ```
 
@@ -16643,5 +17178,99 @@ mod prebuilt_workflow_tests {
         assert_eq!(env_var_prefix("@0k/folio"), "FOLIO");
         assert_eq!(env_var_prefix("my-tool"), "MY_TOOL");
         assert_eq!(env_var_prefix("@scope/0day"), "X0DAY");
+    }
+
+    /// The release job extracts the matching `## [<version>]` section from
+    /// `CHANGELOG.md` and passes it via `--notes-file`, falling back to
+    /// `--generate-notes` only when the file or section is absent.
+    #[test]
+    #[cfg(unix)]
+    fn release_workflow_uses_changelog_section_or_falls_back_to_generated_notes() {
+        use std::os::unix::fs::PermissionsExt;
+        let workflow = release_workflow(&plan());
+        let yaml: serde_norway::Value =
+            serde_norway::from_str(&workflow).unwrap_or_else(|e| panic!("{e}\n{workflow}"));
+        let steps = yaml["jobs"]["release"]["steps"].as_sequence().unwrap();
+        let attach = steps
+            .iter()
+            .find(|s| s["name"].as_str() == Some("Attach the assets to the release"))
+            .expect("attach step");
+        let run = attach["run"].as_str().expect("attach run script");
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("SHA256SUMS"), "abc  file\n").unwrap();
+        let log = dir.path().join("gh.log");
+        let captured = dir.path().join("notes.txt");
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                r#"#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "release" ] && [ "$2" = "view" ]; then
+  exit 1
+fi
+echo "$@" >> "{log}"
+if [ "$1" = "release" ] && [ "$2" = "create" ]; then
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--notes-file" ]; then
+      cp "$arg" "{captured}"
+    fi
+    prev="$arg"
+  done
+fi
+"#,
+                log = log.display(),
+                captured = captured.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_case = |tag: &str| {
+            let _ = std::fs::remove_file(&log);
+            let _ = std::fs::remove_file(&captured);
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+            let out = std::process::Command::new("bash")
+                .args(["-euo", "pipefail", "-c", run])
+                .current_dir(dir.path())
+                .env("PATH", path)
+                .env("GH_TOKEN", "dummy")
+                .env("TAG", tag)
+                .output()
+                .expect("run attach step");
+            assert!(
+                out.status.success(),
+                "attach step failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (
+                std::fs::read_to_string(&log).unwrap_or_default(),
+                std::fs::read_to_string(&captured).ok(),
+            )
+        };
+
+        std::fs::write(
+            dir.path().join("CHANGELOG.md"),
+            "# Changelog\n\n## [0.7.0] — 2026-12-04\n\n- Added multi-root ingest.\n- Unified defect voice.\n\n## [0.6.0] — 2026-11-01\n\n- Older entry.\n",
+        )
+        .unwrap();
+        let (calls, notes) = run_case("v0.7.0");
+        assert!(calls.contains("--notes-file"), "expected --notes-file in: {calls}");
+        assert!(!calls.contains("--generate-notes"), "unexpected --generate-notes in: {calls}");
+        let notes = notes.expect("captured notes file");
+        assert!(notes.contains("Added multi-root ingest."), "{notes}");
+        assert!(notes.contains("Unified defect voice."), "{notes}");
+        assert!(!notes.contains("Older entry."), "leaked previous release section: {notes}");
+
+        // Missing section falls back to --generate-notes.
+        let (calls, notes) = run_case("v0.9.0");
+        assert!(calls.contains("--generate-notes"), "expected fallback --generate-notes in: {calls}");
+        assert!(notes.is_none(), "should not pass --notes-file when section is missing");
     }
 }

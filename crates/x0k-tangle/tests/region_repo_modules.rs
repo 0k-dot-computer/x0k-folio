@@ -3048,3 +3048,69 @@ fn organized_layout_retangles_and_preserves_canonical_source_mapping() {
     project(ws.path(), second.path()).unwrap();
     assert_eq!(std::fs::read(root.join("PROVENANCE.json")).unwrap(), std::fs::read(second.path().join("PROVENANCE.json")).unwrap());
 }
+
+/// Every relative link or image in a Markdown file under `root` whose
+/// target the tree does not hold, as `file -> target`. A target that climbs
+/// out of `root` is dead too: a forge serves nothing above the repository.
+fn dead_relative_links(root: &Path) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let root = root.canonicalize().unwrap();
+    let mut dead = Vec::new();
+    let walk = walkdir::WalkDir::new(&root).into_iter()
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "target")));
+    for entry in walk {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_none_or(|ext| ext != "md") { continue; }
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for event in Parser::new_ext(&text, pulldown_cmark::Options::all()) {
+            let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else { continue };
+            if dest_url.is_empty() || dest_url.starts_with('#') || dest_url.contains(':') { continue; }
+            let path = dest_url.split(['#', '?']).next().unwrap_or_default();
+            let target = match path.strip_prefix('/') {
+                Some(from_root) => root.join(from_root),
+                None => entry.path().parent().unwrap().join(path),
+            };
+            if !target.canonicalize().is_ok_and(|held| held.starts_with(&root)) {
+                dead.push(format!("{} -> {dest_url}", entry.path().strip_prefix(&root).unwrap().display()));
+            }
+        }
+    }
+    dead
+}
+
+/// A decision document `id` at `rel`, with nothing but its header and `body`.
+fn write_design(ws: &Path, rel: &str, id: &str, body: &str) {
+    std::fs::write(ws.join(rel), format!("# {id}\n\n```turtle folio:document\n{} a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\n{body}", turtle_id(id))).unwrap();
+}
+
+#[test]
+fn a_projected_link_to_a_file_outside_the_projection_lands_on_its_public_page_or_is_its_text() {
+    let ws = workspace(&[], true);
+    let corpus = ws.path().join("decisions/design/corpus");
+    let links = "See [the neighbour](neighbour.md#why), [the draft](draft.md), [nowhere](nowhere.md) and [itself](demo-design.md).\n";
+    let design = demo_design().replacen("Context this repository has no use for.\n", links, 1);
+    std::fs::write(ws.path().join(DESIGN_REL), design).unwrap();
+    write_design(ws.path(), "decisions/design/corpus/neighbour.md", "x0k:design/neighbour", "## Why\n\nA neighbour.\n");
+    write_design(ws.path(), "decisions/design/corpus/draft.md", "x0k:design/draft", "A draft.\n");
+    assert!(corpus.join("neighbour.md").is_file() && !corpus.join("nowhere.md").exists());
+    // Another publication ships the neighbour whole, accepted, for the public,
+    // in a repository it names; a proposed one names the draft.
+    let other = |id: &str, status: &str, repo: &str, member: &str| format!(
+        "# {id}\n\n```turtle folio:document\n{id} a x0k:Publication ;\n    x0k:status \"{status}\" ;\n    x0k:publishedFor actor:public-internet ;\n    x0k:repository \"{repo}\" ;\n    x0k:repositoryLayout \"organized\" ;\n    x0k:publishes {} .\n```\n",
+        turtle_id(member));
+    std::fs::write(ws.path().join("decisions/publications/elsewhere.md"),
+        other("publication:elsewhere", "accepted", "https://github.com/example/elsewhere", "x0k:design/neighbour")).unwrap();
+    std::fs::write(ws.path().join("decisions/publications/unready.md"),
+        other("publication:unready", "proposed", "https://github.com/example/unready", "x0k:design/draft")).unwrap();
+    let publication = publication_full(&["demo-crate"], &[], true, &["x0k:software-module/unshipped-crate"], &[DESIGN_ID]);
+    std::fs::write(ws.path().join(PUB_REL), with_statements(&publication, "    x0k:repositoryLayout \"organized\" ;\n")).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    project(ws.path(), out.path()).expect("projection");
+
+    assert_eq!(dead_relative_links(out.path()), Vec::<String>::new(), "a projected link lands nowhere");
+    let text = std::fs::read_to_string(out.path().join(DESIGN_REL)).unwrap();
+    assert!(text.contains(
+        "See [the neighbour](https://github.com/example/elsewhere/blob/HEAD/decisions/design/corpus/neighbour.md#why), \
+         the draft, nowhere and [itself](demo-design.md).\n"), "{text}");
+}

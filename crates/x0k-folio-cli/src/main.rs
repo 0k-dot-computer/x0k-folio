@@ -32,7 +32,8 @@ enum Command {
 struct Database { #[arg(long)] database: PathBuf }
 #[derive(Args)]
 struct Corpus {
-    #[arg(long)] root: PathBuf,
+    /// Corpus directory to reconcile. Repeat `--root` to index multiple directories into one collection.
+    #[arg(long = "root", value_name = "ROOT", required = true)] roots: Vec<PathBuf>,
     #[arg(long)] database: PathBuf,
     /// Load the ontology modules in this directory, in addition to the
     /// vocabulary bundled with this build.
@@ -536,6 +537,43 @@ mod named_query_tests {
         assert_eq!(clause["edge"], Value::String(subject.into()));
         assert!(clause["this"]["?"].is_object(), "the other end stays a variable");
     }
+
+    #[test]
+    fn manifest_reads_v1_single_root_and_multi_root_shapes() {
+        let legacy = br#"{"version":1,"generation":"abcd","root":"/tmp/corpus","backend":"dialog","instance":"inst-1"}"#;
+        let parsed = parse_manifest(legacy).unwrap();
+        assert_eq!(parsed.roots, vec![PathBuf::from("/tmp/corpus")]);
+        let multi = br#"{"version":1,"generation":"abcd","roots":["/tmp/b","/tmp/a"],"backend":"dialog","instance":"inst-1"}"#;
+        let parsed = parse_manifest(multi).unwrap();
+        assert_eq!(parsed.roots, vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]);
+    }
+
+    #[test]
+    fn relative_to_root_disambiguates_multiple_roots() {
+        let single = vec![PathBuf::from("/work/docs")];
+        assert_eq!(
+            relative_to_root(&FactValue::Text("/work/docs/a.md".into()), &single).as_deref(),
+            Some("a.md"),
+        );
+        let distinct = vec![PathBuf::from("/work/alpha"), PathBuf::from("/work/beta")];
+        assert_eq!(
+            relative_to_root(&FactValue::Text("/work/alpha/a.md".into()), &distinct).as_deref(),
+            Some("alpha/a.md"),
+        );
+        assert_eq!(
+            relative_to_root(&FactValue::Text("/work/beta/a.md".into()), &distinct).as_deref(),
+            Some("beta/a.md"),
+        );
+        let same_leaf = vec![PathBuf::from("/work/one/docs"), PathBuf::from("/work/two/docs")];
+        assert_eq!(
+            relative_to_root(&FactValue::Text("/work/one/docs/a.md".into()), &same_leaf).as_deref(),
+            Some("one/docs/a.md"),
+        );
+        assert_eq!(
+            relative_to_root(&FactValue::Text("/work/two/docs/a.md".into()), &same_leaf).as_deref(),
+            Some("two/docs/a.md"),
+        );
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -543,9 +581,17 @@ mod named_query_tests {
 struct Manifest {
     version: u32,
     generation: String,
-    root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roots: Vec<PathBuf>,
     backend: String,
     instance: String,
+}
+impl Manifest {
+    fn primary_root(&self) -> &Path {
+        &self.roots[0]
+    }
 }
 struct Writer {
     directory: PathBuf,
@@ -561,14 +607,41 @@ fn emit(value: &Value) -> Result<()> {
     writeln!(out)?;
     Ok(())
 }
-fn read_manifest(directory: &Path) -> Result<Manifest> {
-    let manifest: Manifest = serde_json::from_slice(&std::fs::read(directory.join("current.json"))
-        .context("database has no committed generation; run ingest first")?)?;
+fn canonicalize_roots(raw: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    ensure!(!raw.is_empty(), "at least one corpus root is required");
+    let mut roots = Vec::with_capacity(raw.len());
+    for root in raw {
+        let canonical = root.canonicalize().context("open corpus root")?;
+        ensure!(canonical.is_dir(), "corpus root must be a directory");
+        roots.push(canonical);
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+fn format_roots(roots: &[PathBuf]) -> String {
+    roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>().join(", ")
+}
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
+    let mut manifest: Manifest = serde_json::from_slice(bytes)?;
     ensure!(manifest.version == 1, "unsupported Folio database version");
+    if manifest.roots.is_empty() {
+        if let Some(root) = manifest.root.clone() {
+            manifest.roots.push(root);
+        }
+    }
+    ensure!(!manifest.roots.is_empty(), "database manifest has no corpus root");
+    manifest.roots.sort();
+    manifest.roots.dedup();
     ensure!(!manifest.generation.is_empty() && manifest.generation.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid database generation");
     ensure!(!manifest.backend.trim().is_empty(), "empty backend name");
     Ok(manifest)
+}
+fn read_manifest(directory: &Path) -> Result<Manifest> {
+    let bytes = std::fs::read(directory.join("current.json"))
+        .context("database has no committed generation; run ingest first")?;
+    parse_manifest(&bytes)
 }
 fn durable_directory(path: &Path) -> Result<()> {
     if path.is_dir() { return Ok(()); }
@@ -591,8 +664,7 @@ fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
 impl Writer {
     fn open(args: &Corpus, rebuild: bool) -> Result<Self> {
         ensure!(args.backend == "dialog", "this standalone binary provides the dialog backend; x0k is enabled through its separate host adapter");
-        let root = args.root.canonicalize().context("open corpus root")?;
-        ensure!(root.is_dir(), "corpus root must be a directory");
+        let roots = canonicalize_roots(&args.roots)?;
         durable_directory(&args.database)?;
         let directory = args.database.canonicalize()?;
         let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
@@ -601,11 +673,19 @@ impl Writer {
         let existing = directory.join("current.json").exists();
         let mut manifest = if existing {
             let manifest = read_manifest(&directory)?;
-            ensure!(manifest.root == root, "database belongs to {}; use another database for {}", manifest.root.display(), root.display());
+            ensure!(manifest.roots == roots, "database belongs to {}; use another database for {}",
+                format_roots(&manifest.roots), format_roots(&roots));
             ensure!(manifest.backend == args.backend, "database backend is {}, not {}", manifest.backend, args.backend);
             manifest
         } else {
-            Manifest { version: 1, generation: String::new(), root, backend: args.backend.clone(), instance: String::new() }
+            Manifest {
+                version: 1,
+                generation: String::new(),
+                root: (roots.len() == 1).then(|| roots[0].clone()),
+                roots,
+                backend: args.backend.clone(),
+                instance: String::new(),
+            }
         };
         if !existing || rebuild {
             let seed = format!("{}:{}:{}", directory.display(), std::process::id(), now());
@@ -699,7 +779,7 @@ async fn reconcile(writer: &Writer, args: &Corpus, grace: Option<std::time::Dura
     let status_path = writer.path().join("status.json");
     save_json(&status_path, &json!({
         "generation": writer.manifest.generation, "backend": writer.manifest.backend,
-        "root": writer.manifest.root, "started_unix_ns": started, "reconciling": true
+        "root": writer.manifest.primary_root(), "roots": writer.manifest.roots, "started_unix_ns": started, "reconciling": true
     }))?;
     let result = reconcile_inner(writer, args, &started, grace).await;
     match result {
@@ -711,7 +791,7 @@ async fn reconcile(writer: &Writer, args: &Corpus, grace: Option<std::time::Dura
         Err(error) => {
             save_json(&status_path, &json!({
                 "generation": writer.manifest.generation, "backend": writer.manifest.backend,
-                "root": writer.manifest.root, "started_unix_ns": started,
+                "root": writer.manifest.primary_root(), "roots": writer.manifest.roots, "started_unix_ns": started,
                 "finished_unix_ns": now().to_string(), "reconciling": false,
                 "complete": false, "error": format!("{error:#}"),
                 "view": "previously committed source contributions remain readable"
@@ -726,13 +806,13 @@ async fn reconcile_inner(writer: &Writer, args: &Corpus, started: &str, grace: O
         Some(path) => format!("shipped vocabulary and {}", path.canonicalize()?.display()),
         None => "shipped vocabulary".to_string(),
     };
-    let mut source = FolioSource::prepare_with_provenance(&writer.manifest.root, base_model(args)?, &origin)?;
+    let mut source = FolioSource::prepare_roots_with_provenance(&writer.manifest.roots, base_model(args)?, &origin)?;
     let diagnostics = source.diagnostics().to_vec();
     let state_path = writer.path().join("checkpoint");
     let backends = Mutex::new(vec![writer.backend.backend(&writer.manifest.backend)
         .grace_policy(grace)]);
     let (_seen, updated, delivered_facts) = lifecycle::reconcile(
-        &mut source, &writer.manifest.root, &state_path, &backends, Some(&writer.cancelled)).await?;
+        &mut source, writer.manifest.primary_root(), &state_path, &backends, Some(&writer.cancelled)).await?;
     let state = checkpoint::load_state(&state_path)?;
     let mut pending = Vec::new();
     let mut checkpoint_revision = blake3::Hasher::new();
@@ -758,7 +838,7 @@ async fn reconcile_inner(writer: &Writer, args: &Corpus, started: &str, grace: O
     let non_folio = diagnostics.iter().filter(|d| d.non_folio).count();
     Ok(json!({
         "generation": writer.manifest.generation, "backend": writer.manifest.backend,
-        "root": writer.manifest.root, "started_unix_ns": started, "finished_unix_ns": now().to_string(),
+        "root": writer.manifest.primary_root(), "roots": writer.manifest.roots, "started_unix_ns": started, "finished_unix_ns": now().to_string(),
         "reconciling": false, "delivery_grace_ms": grace.map(|grace| grace.as_millis() as u64), "complete": invalid == 0 && pending.is_empty() && changed_during_scan.is_empty() && !writer.cancelled.load(Ordering::Relaxed),
         "cancelled": writer.cancelled.load(Ordering::Relaxed),
         "vocabulary_revision": source.fingerprint(),
@@ -901,15 +981,59 @@ fn cell(value: &FactValue) -> String {
 /// carries the same forty-character prefix is a board you have to strip
 /// before you can publish it. `None` for anything that is not a path under
 /// the root, which is every other cell.
-fn relative_to_root(value: &FactValue, root: &Path) -> Option<String> {
+fn trailing_components(path: &Path, depth: usize) -> String {
+    let parts: Vec<String> = path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return path.to_string_lossy().into_owned();
+    }
+    let start = parts.len().saturating_sub(depth);
+    parts[start..].join("/")
+}
+
+/// Shortest unambiguous label per root when a database indexes multiple roots.
+fn root_labels(roots: &[PathBuf]) -> Vec<String> {
+    let max_depth = roots.iter().map(|root| root.components().count()).max().unwrap_or(1);
+    let mut depth = 1;
+    loop {
+        let labels: Vec<String> = roots.iter().map(|root| trailing_components(root, depth)).collect();
+        let unique: std::collections::BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+        if unique.len() == labels.len() || depth >= max_depth {
+            return labels;
+        }
+        depth += 1;
+    }
+}
+
+fn relative_to_root(value: &FactValue, roots: &[PathBuf]) -> Option<String> {
     let FactValue::Text(text) = value else { return None };
-    let relative = Path::new(text).strip_prefix(root).ok()?;
-    Some(relative.to_string_lossy().into_owned())
+    let path = Path::new(text);
+    if roots.len() == 1 {
+        let relative = path.strip_prefix(&roots[0]).ok()?;
+        return Some(relative.to_string_lossy().into_owned());
+    }
+    let (index, relative) = roots.iter().enumerate()
+        .filter_map(|(index, root)| {
+            path.strip_prefix(root).ok().map(|relative| (index, root.components().count(), relative))
+        })
+        .max_by_key(|(_, depth, _)| *depth)
+        .map(|(index, _, relative)| (index, relative))?;
+    let labels = root_labels(roots);
+    let relative = relative.to_string_lossy();
+    if relative.is_empty() {
+        Some(labels[index].clone())
+    } else {
+        Some(format!("{}/{relative}", labels[index]))
+    }
 }
 
 /// A table cell, rooted.
-fn under_root(value: &FactValue, root: &Path) -> String {
-    match relative_to_root(value, root) {
+fn under_root(value: &FactValue, roots: &[PathBuf]) -> String {
+    match relative_to_root(value, roots) {
         Some(relative) => serde_json::to_string(&relative).unwrap_or_default(),
         None => cell(value),
     }
@@ -923,8 +1047,8 @@ fn under_root(value: &FactValue, root: &Path) -> String {
 /// 2026-09-23). One convention, and it is the reader's. The cell keeps its
 /// `{type, value}` shape — a script reads the same field it always did, and
 /// finds a path it can open.
-fn typed_under_root(value: &FactValue, root: &Path) -> Value {
-    match relative_to_root(value, root) {
+fn typed_under_root(value: &FactValue, roots: &[PathBuf]) -> Value {
+    match relative_to_root(value, roots) {
         Some(relative) => json!({"type":"text","value":relative}),
         None => typed(value),
     }
@@ -1047,7 +1171,7 @@ async fn query(args: Query) -> Result<()> {
     match args.format {
         Output::Json => {
             let rows: Vec<BTreeMap<_,_>> = result.rows.iter().map(|row|
-                row.iter().map(|(key,value)| (key, typed_under_root(value, &manifest.root))).collect()).collect();
+                row.iter().map(|(key,value)| (key, typed_under_root(value, &manifest.roots))).collect()).collect();
             // The whole reconciliation report used to sit in this object —
             // three hundred lines of diagnostics ahead of the answer, since
             // the keys print sorted. What a query's reader needs from it is
@@ -1074,7 +1198,7 @@ async fn query(args: Query) -> Result<()> {
             writeln!(out, "{}", columns.join("\t"))?;
             for row in &result.rows {
                 writeln!(out, "{}", columns.iter()
-                    .map(|name| row.get(name).map(|value| under_root(value, &manifest.root)).unwrap_or_default())
+                    .map(|name| row.get(name).map(|value| under_root(value, &manifest.roots)).unwrap_or_default())
                     .collect::<Vec<_>>().join("\t"))?;
             }
             writeln!(out, "\n{} {}{} · backend {} · generation {}", result.rows.len(),

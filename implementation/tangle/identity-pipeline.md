@@ -281,7 +281,7 @@ a `folio:tangle*` term nor `folio:pipelines` is `DocFreshness::Skip` no matter w
 it sits under.
 
 So the first instinct is to widen — claim `corpora/`, the container
-[`x0k:architecture/monorepo-layout`](../../decisions/architecture/production/monorepo-layout.md)
+`x0k:architecture/monorepo-layout`
 puts every corpus under, and let the header sort it out. That is
 wrong, and the counterexample is one document.
 `corpora/x0k/publications/x0k-folio/x0k-folio.md` declares

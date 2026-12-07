@@ -593,15 +593,26 @@ fn check_catches_the_stale_body_sync_left_behind() {
     );
 }
 
-/// A predicate this build is certain to accept, so the fixture measures
-/// the note and not the module selection.
+/// A predicate this build is certain to accept from a design: the first
+/// document edge whose domain admits a design and whose range is open, so
+/// the fixture measures the note and not the module selection.
 fn shipped_predicate() -> String {
-    let snake = x0k_ontology::KNOWN_EDGE_PREDICATES
-        .first()
-        .copied()
-        .expect("a build whose vocabulary declares no document edge ships no document module");
-    let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
-    format!("x0k:{camel}")
+    use x0k_ontology::concept_facts::{OntologyModel, RDFS_DOMAIN, RDFS_RANGE};
+    let model = OntologyModel::shipped();
+    let design = model.expand("x0k:Design");
+    let accepts_a_design = |predicate: &str| {
+        let iri = model.expand(predicate);
+        model.admitted_classes(&iri, RDFS_DOMAIN).is_none_or(|classes| classes.contains(&design))
+            && model.admitted_classes(&iri, RDFS_RANGE).is_none()
+    };
+    x0k_ontology::KNOWN_EDGE_PREDICATES
+        .iter()
+        .map(|snake| {
+            let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
+            format!("x0k:{camel}")
+        })
+        .find(|predicate| accepts_a_design(predicate))
+        .expect("a build whose vocabulary declares no document edge a design may state ships no document module")
 }
 
 #[test]
@@ -745,7 +756,7 @@ fn a_block_of_an_unrelated_class_is_still_refused_its_domain() {
     let out = run(&["check"], tmp.path());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a letter is no paper: {stderr}");
-    assert!(stderr.contains("does not accept https://example.org/papers#Letter"), "{stderr}");
+    assert!(stderr.contains("`paper:letter/one`: `paper:cites` does not accept `paper:Letter`"), "{stderr}");
 }
 
 /// A report document whose header cites `target`, beside [`papers`].

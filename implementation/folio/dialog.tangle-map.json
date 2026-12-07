@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/dialog.md",
-  "source_hash": "7fad42e2372a4b94",
+  "source_hash": "895e1010956bfbc5",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -17,7 +17,7 @@
         },
         {
           "path": "crates/x0k-folio-dialog/Cargo.toml",
-          "hash": "2644ee87c6971c5c"
+          "hash": "6c4419ddd72738e9"
         },
         {
           "path": "crates/x0k-folio-dialog/src/database.rs",

@@ -14,3 +14,5 @@
 <https://0k.computer/ontology#motivatedBy> <https://0k.computer/ontology#targetClass> <https://0k.computer/ontology#Intent> .
 <https://0k.computer/ontology#publishedBy> <https://0k.computer/ontology#targetClass> <https://0k.computer/ontology#Profile> .
 <https://0k.computer/ontology#publishedFor> <https://0k.computer/ontology#targetClass> <https://0k.computer/ontology#Actor> .
+<https://0k.computer/ontology#resolves> <https://0k.computer/ontology#subjectClass> <https://0k.computer/ontology#Decision> .
+<https://0k.computer/ontology#resolves> <https://0k.computer/ontology#subjectClass> <https://0k.computer/ontology#Intent> .

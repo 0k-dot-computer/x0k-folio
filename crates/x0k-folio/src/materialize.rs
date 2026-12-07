@@ -215,6 +215,7 @@ mod tests {
                 vec!["x0k:design/other".to_string()],
             )],
             json_statements: Vec::new(),
+            text_statements: Vec::new(),
         }
     }
 
@@ -257,6 +258,7 @@ mod tests {
                 .collect(),
             unknown_edges: Vec::new(),
             json_statements: Vec::new(),
+            text_statements: Vec::new(),
         };
         if let Some(m) = &envelope.materialization {
             back.materialization_loro_doc_id = m.loro_doc_id.clone();

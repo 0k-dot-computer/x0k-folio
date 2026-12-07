@@ -33,6 +33,10 @@ ignore = [
     # or signs with a key, so no secret reaches the affected operations.
     # Remove when Dialog makes those algorithms opt-in or moves to 0.14.
     { id = "RUSTSEC-2026-0387", reason = "reached only through Dialog's default secp256 features; folio signs with no key" },
+    # curve25519-dalek 4.1.3 arrives only through Dialog's ed25519/x25519
+    # dependency; RUSTSEC-2026-0620 affects only nightly AVX-512 builds, and
+    # x0k-folio pins stable rustc 1.95.0 and signs with no key.
+    { id = "RUSTSEC-2026-0620", reason = "nightly AVX-512 bug in Dialog's curve25519-dalek 4.1.3; release pins stable 1.95.0 and signs with no key" },
 ]
 
 [licenses]
@@ -79,7 +83,9 @@ skip = [
     { crate = "rand_core@0.6.4" },  # Dialog and crypto versus rand 0.9
     { crate = "thiserror@1.0.69" }, # pidlock/rexie versus Dialog 2.x
     { crate = "thiserror-impl@1.0.69" },
-    { crate = "windows-sys@0.48.0" }, # dirs-sys versus tokio/rustix
+    { crate = "windows-sys@0.48.0" },  # dirs-sys versus tokio/rustix
+    { crate = "windows-sys@0.61.2" },  # rustix/tempfile versus newer windows-sys 0.101
+    { crate = "windows-link@0.2.1" },  # parking_lot_core versus newer windows-link 0.101
 ]
 
 [sources]

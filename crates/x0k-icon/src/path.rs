@@ -234,6 +234,9 @@ pub struct FigureStroke {
     pub alpha: f64,
     pub width: f64,
     pub dash: Vec<f64>,
+    /// The width and dashes are screen pixels at every size the figure is
+    /// drawn (`vector-effect="non-scaling-stroke"`), not view-box units.
+    pub non_scaling: bool,
 }
 
 /// One outline a figure paints, in view-box units.
@@ -254,18 +257,55 @@ struct FigureInherited<'a> {
 }
 
 /// Everything `figure` paints, in the order it is painted, in the units
-/// of its view box.
+/// of its view box; a group's drawing primitive draws its children as
+/// written.
 pub fn figure_draws(figure: &Figure) -> Vec<FigureDraw> {
+    figure_draws_with(figure, &mut as_written)
+}
+
+/// A primitive group's children drawn as written.
+fn as_written(_: &Element, _: &FigureDraw, _: (f64, f64), children: &Children<'_>) -> Vec<FigureDraw> {
+    children.draw(&mut as_written)
+}
+
+/// What a group's drawing primitive draws: given the group, the paints its
+/// own outlines take (a draw with no outline), its translation, and its
+/// children, the draws that stand for them.
+pub type Operate<'o> = dyn FnMut(&Element, &FigureDraw, (f64, f64), &Children<'_>) -> Vec<FigureDraw> + 'o;
+
+/// A primitive group's children, not yet drawn: its `operate` draws them as
+/// often as it needs, each time with the operate it chooses.
+pub struct Children<'a> {
+    group: &'a Element,
+    inherited: FigureInherited<'a>,
+}
+
+impl Children<'_> {
+    /// The children's draws, each group under them that applies a drawing
+    /// primitive drawn by `operate`.
+    pub fn draw(&self, operate: &mut Operate<'_>) -> Vec<FigureDraw> {
+        let mut out = Vec::new();
+        for child in &self.group.children {
+            figure_walk(child, &self.inherited, operate, &mut out);
+        }
+        out
+    }
+}
+
+/// Everything `figure` paints, in the order it is painted, in the units
+/// of its view box, each group that applies a drawing primitive drawn by
+/// `operate`.
+pub fn figure_draws_with(figure: &Figure, operate: &mut Operate<'_>) -> Vec<FigureDraw> {
     let paints = Inherited { fill: None, stroke: None, stroke_width: None, offset: (0.0, 0.0) };
     let root = FigureInherited { paints, opacity: Opacity::default(), whole: 1.0 };
     let mut out = Vec::new();
     for element in &figure.children {
-        figure_walk(element, &root, &mut out);
+        figure_walk(element, &root, operate, &mut out);
     }
     out
 }
 
-fn figure_walk<'a>(el: &'a Element, inherited: &FigureInherited<'a>, out: &mut Vec<FigureDraw>) {
+fn figure_walk<'a>(el: &'a Element, inherited: &FigureInherited<'a>, operate: &mut Operate<'_>, out: &mut Vec<FigureDraw>) {
     let (dx, dy) = match el.transform {
         Some(Transform::Translate(x, y)) => (x, y),
         _ => (0.0, 0.0),
@@ -285,11 +325,10 @@ fn figure_walk<'a>(el: &'a Element, inherited: &FigureInherited<'a>, out: &mut V
         },
         whole: inherited.whole * el.opacity.whole.unwrap_or(1.0),
     };
-    if let Some(outline) = outline(&el.shape) {
-        let has_inside = !matches!(el.shape, Shape::Line { .. } | Shape::Polyline { .. });
+    let painted = |outline: Vec<Segment>, has_inside: bool| {
         let rule = if matches!(el.shape, Shape::Path { evenodd: true, .. }) { FillRule::EvenOdd } else { FillRule::NonZero };
-        out.push(FigureDraw {
-            outline: translated(outline, here.paints.offset),
+        FigureDraw {
+            outline,
             fill: FigurePaint::of(here.paints.fill)
                 .filter(|_| has_inside)
                 .map(|paint| (paint, rule, here.whole * here.opacity.fill.unwrap_or(1.0))),
@@ -298,12 +337,22 @@ fn figure_walk<'a>(el: &'a Element, inherited: &FigureInherited<'a>, out: &mut V
                 alpha: here.whole * here.opacity.stroke.unwrap_or(1.0),
                 width: here.paints.stroke_width.unwrap_or(1.0),
                 dash: el.dasharray.clone().unwrap_or_default(),
+                non_scaling: el.non_scaling_stroke,
             }),
-        });
+        }
+    };
+    let has_inside = !matches!(el.shape, Shape::Line { .. } | Shape::Polyline { .. });
+    if let Some(outline) = outline(&el.shape).filter(|outline| !outline.is_empty()) {
+        out.push(painted(translated(outline, here.paints.offset), has_inside));
     }
-    for child in &el.children {
-        figure_walk(child, &here, out);
+    if el.primitive.is_empty() {
+        for child in &el.children {
+            figure_walk(child, &here, operate, out);
+        }
+        return;
     }
+    let children = Children { group: el, inherited: here };
+    out.extend(operate(el, &painted(Vec::new(), has_inside), here.paints.offset, &children));
 }
 
 #[cfg(test)]

@@ -3,8 +3,10 @@ use crate::parser::parse_document;
 use crate::source_ref::{extract_symbol_in, list_symbols_in, SymbolLanguage};
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use x0k_folio::colophon::{
     find_header, header_literals, host_frontmatter, parse_envelope_in, parse_turtle,
     predeclared_prefixes, strip_header, turtle_name, FolioError,
@@ -49,7 +51,28 @@ pub struct DocEntry {
     /// can't be read (the entry then sorts last in the recency order).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified_us: Option<u64>,
+    /// BLAKE3 of the document file's bytes, lowercase hex. Equal bytes give
+    /// an equal digest on any clone or machine; any edit changes it.
+    pub digest: String,
+    /// When the document last changed, in microseconds since the Unix epoch:
+    /// git's author time when git holds the file's bytes, else its mtime.
+    /// `None` only when neither can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_us: Option<u64>,
+    /// The clock `changed_us` was read from.
+    pub changed_from: ChangedFrom,
     pub chunks: Vec<ChunkSummary>,
+}
+
+/// The clock a document's `changed_us` was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangedFrom {
+    /// The author time of the newest commit touching the file, whose bytes
+    /// equal what that history holds.
+    Git,
+    /// The file's modification time on this machine.
+    Mtime,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,8 +148,102 @@ pub fn build_index(paths: &[PathBuf], workspace_root: &Path) -> Result<DocIndex>
         }
     }
 
+    let committed = committed_times(workspace_root, &docs);
+    for doc in &mut docs {
+        if let Some(&author_us) = committed.get(&slash_path(&doc.path)) {
+            doc.changed_us = Some(author_us);
+            doc.changed_from = ChangedFrom::Git;
+        }
+    }
+
     docs.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(DocIndex { docs })
+}
+
+/// The author time, in microseconds, of the newest commit touching each
+/// indexed file whose bytes equal `HEAD`'s, keyed by its `/`-separated path
+/// under `workspace_root`. Empty when git cannot answer there.
+fn committed_times(workspace_root: &Path, docs: &[DocEntry]) -> BTreeMap<String, u64> {
+    let mut times = BTreeMap::new();
+    let mut wanted: BTreeSet<String> = docs.iter().map(|d| slash_path(&d.path)).collect();
+    let (Some(modified), Some(untracked)) = (
+        git_paths(workspace_root, &["diff", "HEAD", "--name-only", "-z", "--no-renames", "--relative"]),
+        git_paths(workspace_root, &["ls-files", "-z", "--others", "--exclude-standard"]),
+    ) else {
+        tracing::debug!(root = %workspace_root.display(), "index.changed.git_unavailable");
+        return times;
+    };
+    for path in modified.iter().chain(&untracked) {
+        wanted.remove(path);
+    }
+    if wanted.is_empty() {
+        return times;
+    }
+    let Ok(mut log) = git(workspace_root)
+        .args(["log", "--format=format:%x01%at", "-z", "--name-only", "--no-renames", "--relative"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return times;
+    };
+    let Some(stdout) = log.stdout.take() else {
+        return times;
+    };
+    let mut author_us = None;
+    for field in BufReader::new(stdout).split(0) {
+        let Ok(field) = field else { break };
+        let field = String::from_utf8_lossy(&field);
+        let path = match field.strip_prefix('\u{1}') {
+            Some(rest) => {
+                let (seconds, first_path) = rest.split_once('\n').unwrap_or((rest, ""));
+                author_us = seconds.trim().parse::<u64>().ok().map(|s| s * 1_000_000);
+                first_path
+            }
+            None => field.as_ref(),
+        };
+        if let Some(author_us) = author_us {
+            if wanted.remove(path) {
+                times.insert(path.to_string(), author_us);
+            }
+        }
+        if wanted.is_empty() {
+            break;
+        }
+    }
+    let _ = log.kill();
+    let _ = log.wait();
+    times
+}
+
+/// The NUL-separated paths `git <args>` prints in `dir`, or `None` when git
+/// cannot be run there or refuses.
+fn git_paths(dir: &Path, args: &[&str]) -> Option<BTreeSet<String>> {
+    let out = git(dir).args(args).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| {
+        out.stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect()
+    })
+}
+
+/// `git`, run in `dir`: the one place the index reads version control.
+fn git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(dir);
+    command
+}
+
+/// A path as git prints it: its components joined by `/`.
+fn slash_path(path: &str) -> String {
+    Path::new(path)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn index_file(path: &Path, workspace_root: &Path, model: &OntologyModel) -> Result<Option<DocEntry>> {
@@ -246,6 +363,10 @@ fn index_file(path: &Path, workspace_root: &Path, model: &OntologyModel) -> Resu
         tangle_crate: parsed.tangle_crate,
         tangle_root: parsed.tangle_root.map(|p| p.display().to_string()),
         modified_us,
+        digest: blake3::hash(content.as_bytes()).to_hex().to_string(),
+        // The walk moves this to git's time when git holds these bytes.
+        changed_us: modified_us,
+        changed_from: ChangedFrom::Mtime,
         chunks,
     }))
 }
@@ -897,6 +1018,110 @@ class Widget {
         assert_eq!(pkg.kind, "from");
         assert_eq!(pkg.source_start_line, None);
         assert!(pkg.span_map.is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_digest_follows_the_bytes_and_not_the_clock() {
+        let dir = std::env::temp_dir().join(format!(
+            "x0k-tangle-index-digest-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let doc = "# Card\n\n```turtle folio:document\ndesign:card a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\nBody.\n";
+        let digest_of = |clone: &str, text: &str, mtime_secs: u64| {
+            let root = dir.join(clone);
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("card.md");
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs))
+                .unwrap();
+            let index = build_index(&[path], &root).unwrap();
+            let entry = &index.docs[0];
+            (entry.digest.clone(), entry.modified_us)
+        };
+
+        // Two clones of one file, checked out at different times.
+        let (first, first_mtime) = digest_of("a", doc, 1_000);
+        let (second, second_mtime) = digest_of("b", doc, 2_000);
+        assert_ne!(first_mtime, second_mtime, "the clones differ in mtime");
+        assert_eq!(first, second, "equal bytes give equal digests");
+        assert_eq!(first, blake3::hash(doc.as_bytes()).to_hex().as_str());
+
+        // One byte of the body changes the digest.
+        let (edited, _) = digest_of("c", &doc.replace("Body.", "Body!"), 1_000);
+        assert_ne!(first, edited, "a changed byte gives a changed digest");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn git_time_wins_only_where_git_holds_the_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "x0k-tangle-index-changed-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        let doc = |name: &str| {
+            format!("# {name}\n\n```turtle folio:document\ndesign:{name} a x0k:Design ;\n    x0k:status \"proposed\" .\n```\n\nBody.\n")
+        };
+        let committed_secs: u64 = 1_000_000_000;
+        let mtime_secs: u64 = 2_000_000_000;
+        let git = |args: &[&str]| {
+            let out = super::git(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_AUTHOR_DATE", format!("@{committed_secs} +0000"))
+                .env("GIT_COMMITTER_DATE", format!("@{committed_secs} +0000"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        std::fs::write(repo.join("docs/clean.md"), doc("clean")).unwrap();
+        std::fs::write(repo.join("docs/dirty.md"), doc("dirty")).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(repo.join("docs/dirty.md"), doc("dirty").replace("Body.", "Edited.")).unwrap();
+        std::fs::write(repo.join("docs/untracked.md"), doc("untracked")).unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("loose.md"), doc("loose")).unwrap();
+        for path in ["docs/clean.md", "docs/dirty.md", "docs/untracked.md"].map(|p| repo.join(p))
+            .into_iter()
+            .chain([outside.join("loose.md")])
+        {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs))
+                .unwrap();
+        }
+
+        let changed = |root: &Path, id: &str| {
+            let index = build_index(&[root.to_path_buf()], root).unwrap();
+            let entry = index.docs.iter().find(|d| d.id == id).unwrap();
+            (entry.changed_from, entry.changed_us)
+        };
+        // A file git holds as it is: every clone agrees on the commit's time.
+        assert_eq!(changed(&repo, "x0k:design/clean"), (ChangedFrom::Git, Some(committed_secs * 1_000_000)));
+        // An uncommitted edit counts at once, by this machine's clock.
+        assert_eq!(changed(&repo, "x0k:design/dirty"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
+        assert_eq!(changed(&repo, "x0k:design/untracked"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
+        // No repository: the mtime is all there is.
+        assert_eq!(changed(&outside, "x0k:design/loose"), (ChangedFrom::Mtime, Some(mtime_secs * 1_000_000)));
 
         std::fs::remove_dir_all(&dir).ok();
     }

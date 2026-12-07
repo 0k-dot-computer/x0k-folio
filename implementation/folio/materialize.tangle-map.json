@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/materialize.md",
-  "source_hash": "a9cc77db3bce1cee",
+  "source_hash": "7ecdf1deebe5faaa",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,7 +9,7 @@
       "outputs": [
         {
           "path": "crates/x0k-folio/src/materialize.rs",
-          "hash": "951aafd78e8a6e0d"
+          "hash": "d5281e3fc2218078"
         }
       ]
     }

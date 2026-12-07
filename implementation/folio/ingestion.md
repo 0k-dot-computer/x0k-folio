@@ -42,9 +42,11 @@ and replays it next pass.
 Ingesting a directory that is sitting still is not that question, and giving
 it that answer does real damage. The grace is a **cap**, not a floor, and once
 a source crosses it the run does not degrade gracefully — it collapses. A
-worker runs one operation at a time, so the abandoned write keeps the slot;
-every later submission then fails at once with `backend still busy; source
-remains pending`, and a fifteen-document ingest ends with all sixteen sources
+worker runs one operation at a time, so the abandoned write keeps the slot,
+and a later submission waits for it only up to its own deadline. Under a
+grace the writes outlast, each source abandons its write and the next is
+refused when its wait runs out, with `backend still busy; source remains
+pending`, and a fifteen-document ingest ends with all sixteen sources
 pending, `acknowledged_sources: 0`, an empty database and exit 1. Measured
 here: fifteen typed ADRs, 61 seconds, nothing committed. Nor is it a
 threshold a slower machine merely reaches later — the same collection
@@ -267,7 +269,8 @@ impl Backend {
     }
     /// Wait for this backend to finish rather than for a clock — the answer
     /// for a closed collection, where nothing is racing the write and
-    /// abandoning one leaves the worker busy and every later source refused.
+    /// abandoning one leaves the worker busy, so a later source waits on it
+    /// and is refused when its own bounded wait runs out first.
     /// The fan-out and every direct sink call both wait.
     pub fn waiting_for_quiescence(mut self) -> Self {
         self.grace = None;
@@ -781,7 +784,7 @@ not a claim of fresh results or a complete freshness/status interface.
 ```toml {#ingest-manifest file="Cargo.toml"}
 [package]
 name = "x0k-folio-ingest"
-version = "0.3.0"
+version = "0.3.1"
 edition = { workspace = true }
 license = "MIT"
 description = "Keeps one or more fact stores in step with a directory of documents: the host projects each changed document into facts, this crate delivers them to every attached store, and an on-disk checkpoint records what each store acknowledged, so a failed or interrupted write is replayed rather than lost."
@@ -791,7 +794,7 @@ readme = "../../README.md"
 keywords = ["literate-programming", "tangle", "markdown", "documentation"]
 
 [dependencies]
-x0k-fact-projection = { path = "../x0k-fact-projection" , version = "0.3.0" }
+x0k-fact-projection = { path = "../x0k-fact-projection", version = "0.3.1" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -1014,7 +1017,7 @@ fn longest_grace(registry: &[Backend]) -> Option<std::time::Duration> {
 }
 async fn probe_incarnations(sinks: &[(String, crate::delivery::Worker)], deadline: Option<std::time::Instant>)
     -> BTreeMap<String, Result<Option<String>>> {
-    let submitted: Vec<_> = sinks.iter().map(|(name,worker)| (name.clone(),worker.identity_awaitable())).collect();
+    let submitted: Vec<_> = sinks.iter().map(|(name,worker)| (name.clone(),worker.identity_awaitable(deadline))).collect();
     let mut answers=BTreeMap::new();
     for (name,ticket) in submitted {
         let result=match ticket {Ok(ticket)=>ticket.identity_async(deadline).await,Err(error)=>Err(error)};
@@ -1150,17 +1153,17 @@ for sink in &sinks {
         available.insert(sink.0.clone());
     }
 }
+let read_wait_started = delivery_started;
+let read_deadline = grace.map(|grace| read_wait_started + grace.mul_f32(2.0 / 3.0));
 let mut pending_reads = BTreeMap::new();
 for sink in &sinks {
     if !available.contains(&sink.0) { continue; }
     let revision = &recovery.revisions[&sink.0];
     if revision.facts.is_none() {
         let cause = file_content_cause(revision.applied_hash.as_deref().unwrap_or_default());
-        pending_reads.insert(sink.0.clone(), sink.1.read_awaitable(&cause));
+        pending_reads.insert(sink.0.clone(), sink.1.read_awaitable(&cause, read_deadline));
     }
 }
-let read_wait_started = delivery_started;
-let read_deadline = grace.map(|grace| read_wait_started + grace.mul_f32(2.0 / 3.0));
 let mut ready = BTreeMap::new();
 for sink in sinks.iter() {
     if !available.contains(&sink.0) { continue; }
@@ -1223,12 +1226,12 @@ which is the smallest record that would have named the culprit.
 <a name="chunk-apply-pending-backends"></a><sub>[`src/backend.rs`](../../crates/x0k-folio-ingest/src/backend.rs) · `#apply-pending-backends`</sub>
 
 ```rust {#apply-pending-backends}
+let deadline = completion_grace.map(|grace| std::time::Instant::now() + grace);
 let mut submitted = Vec::new();
 for sink in &sinks {
     let Some(possible) = ready.remove(&sink.0) else { continue };
-    submitted.push((sink.0.clone(),sink.1.source_awaitable(path_key,&batches,possible,&cause)));
+    submitted.push((sink.0.clone(),sink.1.source_awaitable(path_key,&batches,possible,&cause,deadline)));
 }
-let deadline = completion_grace.map(|grace| std::time::Instant::now() + grace);
 for (name, ticket) in submitted {
     let delivery = std::time::Instant::now();
     let result = match ticket {Ok(ticket)=>ticket.count_async(deadline).await,Err(error)=>Err(error)};
@@ -1670,7 +1673,43 @@ async fn blocked_backend_does_not_own_registry_or_hold_healthy_delivery() {
 ## Worker ownership and completion
 
 One thread owns each blocking sink; one async task owns each async sink.
-Each admits at most one in-flight operation. A busy
+Each admits at most one in-flight operation. A submission that finds its
+worker still holding one, such as a write a delivery gave up on, waits for it
+up to the submission's own deadline and is then sent, so it never runs before
+the held operation; when the deadline passes first it is refused with
+`backend still busy; source remains pending` and never sent. A waiter that
+wakes at or after its deadline is refused the same way, even when the slot
+was given back as it woke. A submission that finds the slot free is admitted
+whatever its deadline, even one already passed; its answer then reads
+pending while the operation runs. A blocking
+submission waits in the caller; an awaited one waits in a task beside it, so
+a delivery's submissions to its other backends are not held up. That task
+watches its ticket: when the caller drops the ticket, the task stops waiting
+without taking the slot and drops its handle on the worker, so an abandoned
+submission never reaches the sink. Waiters are admitted in no promised
+order, and a dropped one is never admitted at all.
+
+The slot is held by the request itself and given back when the request is
+dropped, however it ends: answered, panicking in its sink (the panic ends
+the worker, and the held operation's answer reads pending), or never
+received because the worker is gone. A later submission is then answered at
+once, by the slot or by `backend worker unavailable`, and never left waiting
+on a slot nothing will give back.
+
+What keeps the admission sound: the slot is one flag under one lock, so two
+waiters cannot take it at once; an awaited waiter registers for the wake
+before it checks the flag, so a give-back between the two still wakes it;
+every give-back wakes every waiter, so one refused at its deadline never
+swallows the wake another needs; nothing awaits between taking the slot and
+sending; and the request channel's single place is empty whenever the slot
+is free, because the worker received the last request before it ran it, so
+a send under a taken slot cannot find the channel full.
+
+A direct blocking call on a backend reached through the backends lock, as
+`replace_document`, `replace_document_with_prior` and `retract_document`
+are, or `backends.lock()` then `sink_mut()`, holds that std `Mutex` for its
+whole wait on the slot, and a delivery that snapshots the registry waits on
+it meanwhile. Only tests make such calls today. A busy
 sink retains its unacknowledged source in the durable journal; subsequent
 sources can still reach healthy workers. The lifecycle awaits responses and persists checkpoints on blocking workers.
 A synchronous sink call refuses an async backend before submitting anything.
@@ -1684,7 +1723,7 @@ ceiling for a bounded one.
 <a name="chunk-backend-worker"></a><sub>[`src/delivery.rs`](../../crates/x0k-folio-ingest/src/delivery.rs) · `#backend-worker`</sub>
 
 ```rust {#backend-worker file="src/delivery.rs"}
-use std::{sync::{Arc,mpsc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use std::{sync::{Arc,Condvar,Mutex,MutexGuard,PoisonError,mpsc},time::{Duration,Instant}};
 use anyhow::{Result,anyhow};
 use x0k_fact_projection::FactEntry;
 use crate::backend::{FactBatches,FactSink,AsyncFactSink};
@@ -1704,19 +1743,98 @@ impl Response {
         match self {Self::Blocking(tx)=>{let _=tx.send(reply);},Self::Async(tx)=>{let _=tx.send(reply);}}
     }
 }
-struct Request {operation:Operation,response:Response}
+/// An operation, its answer and its hold on the worker's slot, which is given
+/// back when the request is dropped however it ends.
+struct Request {operation:Operation,response:Response,held:Held}
 #[derive(Clone)]
 enum Sender {Blocking(mpsc::SyncSender<Request>),Async(tokio::sync::mpsc::Sender<Request>)}
 /// The longest a live caller waits on a backend: the cap on every bounded
 /// grace, and the bounded wait of a direct sink call.
 pub(crate) const GRACE_CEILING:Duration=Duration::from_secs(30);
-/// One admitted operation per backend; cancellation leaves the actor responsible for completion.
+/// The refusal of a submission whose deadline passed while the worker still
+/// held an earlier operation.
+const BUSY:&str="backend still busy; source remains pending";
+/// A worker's one admission. A submission that finds it taken waits on
+/// `freed` (blocking) or `freed_async` (awaited) until it is given back.
+struct Slot {taken:Mutex<bool>,freed:Condvar,freed_async:tokio::sync::Notify,
+    /// Waits begun, so a test can act while a waiter is parked.
+    #[cfg(test)] parked:std::sync::atomic::AtomicUsize}
+/// The slot, taken. Dropping it gives the slot back, so an operation that
+/// panics in its sink, or is dropped unreceived with a worker that is gone,
+/// frees the slot like one that is answered.
+struct Held(Arc<Slot>);
+impl Drop for Held {fn drop(&mut self){self.0.give_back();}}
+impl Slot {
+    fn new()->Arc<Self> {
+        Arc::new(Self {taken:Mutex::new(false),freed:Condvar::new(),freed_async:tokio::sync::Notify::new(),
+            #[cfg(test)] parked:Default::default()})
+    }
+    fn parking(&self) {
+        #[cfg(test)] self.parked.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+    }
+    fn lock(&self)->MutexGuard<'_,bool>{self.taken.lock().unwrap_or_else(PoisonError::into_inner)}
+    fn try_take(self:&Arc<Self>)->Option<Held> {
+        (!std::mem::replace(&mut *self.lock(),true)).then(||Held(self.clone()))
+    }
+    /// A free slot is taken whatever the deadline. A waiter that wakes at or
+    /// after its deadline is refused, even when the slot was given back as it
+    /// woke, so a refused submission takes nothing and sends nothing.
+    fn take(self:&Arc<Self>,deadline:Option<Instant>)->Result<Held> {
+        let mut taken=self.lock();
+        while *taken {
+            self.parking();
+            taken=match deadline {
+                None=>self.freed.wait(taken).unwrap_or_else(PoisonError::into_inner),
+                Some(at)=>{
+                    let left=at.saturating_duration_since(Instant::now());
+                    anyhow::ensure!(!left.is_zero(),BUSY);
+                    let woken=self.freed.wait_timeout(taken,left).unwrap_or_else(PoisonError::into_inner).0;
+                    anyhow::ensure!(Instant::now()<at,BUSY);
+                    woken
+                }
+            };
+        }
+        *taken=true;
+        Ok(Held(self.clone()))
+    }
+    async fn take_async(self:&Arc<Self>,deadline:Option<Instant>)->Result<Held> {
+        loop {
+            // Registered before the check, so a give-back between the two still wakes it.
+            let mut freed=std::pin::pin!(self.freed_async.notified());
+            freed.as_mut().enable();
+            if let Some(held)=self.try_take() {return Ok(held);}
+            self.parking();
+            match deadline {
+                None=>freed.await,
+                Some(at)=>{
+                    // A timeout yields a wake that is ready at its deadline, so the
+                    // deadline is checked again after it.
+                    tokio::time::timeout_at(at.into(),freed).await.map_err(|_|anyhow!(BUSY))?;
+                    anyhow::ensure!(Instant::now()<at,BUSY);
+                }
+            }
+        }
+    }
+    /// Every waiter wakes and checks again, so one refused at its deadline
+    /// never swallows the wake another needs.
+    fn give_back(&self) {
+        *self.lock()=false;
+        self.freed.notify_all();
+        self.freed_async.notify_waiters();
+    }
+}
+/// One admitted operation per backend, held in `slot`; a later submission
+/// waits for it up to its own deadline, so it never runs before the held one.
+/// A dropped ticket's operation still runs once sent; one still waiting is
+/// never sent.
 /// `settle` is how long a direct sink call waits: `None` until the backend replies.
 #[derive(Clone)]
-pub(crate) struct Worker {sender:Sender,busy:Arc<AtomicBool>,history:bool,settle:Option<Duration>}
+pub(crate) struct Worker {sender:Sender,slot:Arc<Slot>,history:bool,settle:Option<Duration>}
+/// An awaited submission that found the worker busy carries `admitted`: it
+/// answers once the operation is sent, or with the busy refusal at its deadline.
 pub(crate) enum Ticket {
     Blocking(mpsc::Receiver<Result<Reply>>),
-    Async(tokio::sync::oneshot::Receiver<Result<Reply>>),
+    Async(tokio::sync::oneshot::Receiver<Result<Reply>>,Option<tokio::sync::oneshot::Receiver<Result<()>>>),
 }
 impl Ticket {
     fn receive(self,deadline:Option<Instant>,pending:&'static str)->Result<Reply> {
@@ -1729,11 +1847,14 @@ impl Ticket {
     async fn receive_async(self,deadline:Option<Instant>,pending:&'static str)->Result<Reply> {
         match self {
             Self::Blocking(_)=>tokio::task::spawn_blocking(move || self.receive(deadline,pending)).await?,
-            Self::Async(receiver)=>match deadline {
-                Some(at)=>tokio::time::timeout_at(at.into(),receiver).await
-                    .map_err(|_|anyhow!(pending))?.map_err(|_|anyhow!(pending))?,
-                None=>receiver.await.map_err(|_|anyhow!(pending))?,
-            },
+            Self::Async(receiver,admitted)=>{
+                if let Some(admitted)=admitted {admitted.await.map_err(|_|anyhow!(BUSY))??;}
+                match deadline {
+                    Some(at)=>tokio::time::timeout_at(at.into(),receiver).await
+                        .map_err(|_|anyhow!(pending))?.map_err(|_|anyhow!(pending))?,
+                    None=>receiver.await.map_err(|_|anyhow!(pending))?,
+                }
+            }
         }
     }
     pub(crate) fn identity_until(self,deadline:Option<Instant>)->Result<Option<String>> {
@@ -1771,37 +1892,39 @@ impl Worker {
     pub(crate) fn new(mut sink:Box<dyn FactSink>)->Self {
         let history=sink.retains_history();
         let (sender,receiver)=mpsc::sync_channel::<Request>(1);
-        let busy=Arc::new(AtomicBool::new(false));let running=busy.clone();
+        let slot=Slot::new();
         let _=std::thread::Builder::new().name("folio-backend".into()).spawn(move || {
-            while let Ok(request)=receiver.recv() {
-                let result=match request.operation {
+            while let Ok(Request {operation,response,held})=receiver.recv() {
+                // A panic in the sink drops `held` as it unwinds.
+                let result=match operation {
                     Operation::Source(s,b,p,c)=>sink.replace_source(&s,&b,&p,&c).map(Reply::Count),
                     Operation::Replace(e,f,c)=>sink.replace(&e,&f,&c).map(Reply::Count),
                     Operation::Retract(f,c)=>sink.retract(&f,&c).map(Reply::Count),
                     Operation::Identity=>sink.incarnation().map(Reply::Identity),
                     Operation::Read(c)=>sink.facts_caused_by(&c).map(Reply::Facts),
                 };
-                running.store(false,Ordering::Release);request.response.send(result);
+                drop(held);response.send(result);
             }
         });
-        Self {sender:Sender::Blocking(sender),busy,history,settle:Some(GRACE_CEILING)}
+        Self {sender:Sender::Blocking(sender),slot,history,settle:Some(GRACE_CEILING)}
     }
     pub(crate) fn new_async(mut sink:Box<dyn AsyncFactSink>)->Self {
         let history=sink.retains_history();
         let (sender,mut receiver)=tokio::sync::mpsc::channel::<Request>(1);
-        let busy=Arc::new(AtomicBool::new(false));let running=busy.clone();
+        let slot=Slot::new();
         tokio::spawn(async move {
-            while let Some(request)=receiver.recv().await {
-                let result=match request.operation {
+            while let Some(Request {operation,response,held})=receiver.recv().await {
+                // A panic in the sink drops `held` as it unwinds.
+                let result=match operation {
                     Operation::Source(s,b,p,c)=>sink.replace_source(&s,&b,&p,&c).await.map(Reply::Count),
                     Operation::Identity=>sink.incarnation().await.map(Reply::Identity),
                     Operation::Read(c)=>sink.facts_caused_by(&c).await.map(Reply::Facts),
                     _=>Err(anyhow!("async source sink requires source replacement")),
                 };
-                running.store(false,Ordering::Release);request.response.send(result);
+                drop(held);response.send(result);
             }
         });
-        Self {sender:Sender::Async(sender),busy,history,settle:Some(GRACE_CEILING)}
+        Self {sender:Sender::Async(sender),slot,history,settle:Some(GRACE_CEILING)}
     }
     /// The backend's policy, as a direct sink call reads it.
     pub(crate) fn set_settle(&mut self,settle:Option<Duration>){self.settle=settle;}
@@ -1810,58 +1933,243 @@ impl Worker {
         anyhow::ensure!(matches!(self.sender,Sender::Blocking(_)),"async backend requires awaited delivery");
         Ok(())
     }
-    fn submit(&self,operation:Operation,awaitable:bool)->Result<Ticket> {
-        anyhow::ensure!(self.busy.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok(),
-            "backend still busy; source remains pending");
-        let (response,ticket)=if awaitable {
-            let (tx,rx)=tokio::sync::oneshot::channel();
-            (Response::Async(tx),Ticket::Async(rx))
-        } else {
+    /// Admit `operation` once the worker holds nothing, waiting for an earlier
+    /// operation no later than `deadline` and refusing as busy after it. A
+    /// blocking submission waits here; an awaited one waits beside its caller,
+    /// so the caller's submissions to other backends are not held up.
+    fn submit(&self,operation:Operation,awaitable:bool,deadline:Option<Instant>)->Result<Ticket> {
+        if !awaitable {
             let (tx,rx)=mpsc::sync_channel(1);
-            (Response::Blocking(tx),Ticket::Blocking(rx))
+            let held=self.slot.take(deadline)?;
+            self.send(Request {operation,response:Response::Blocking(tx),held})?;
+            return Ok(Ticket::Blocking(rx));
+        }
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        let response=Response::Async(tx);
+        if let Some(held)=self.slot.try_take() {
+            self.send(Request {operation,response,held})?;
+            return Ok(Ticket::Async(rx,None));
+        }
+        let (mut admit,admitted)=tokio::sync::oneshot::channel();
+        let worker=self.clone();
+        tokio::spawn(async move {
+            // A dropped ticket ends the wait without taking the slot, and
+            // this task's handle on the worker with it.
+            let taken=tokio::select! {
+                biased;
+                ()=admit.closed()=>return,
+                taken=worker.slot.take_async(deadline)=>taken,
+            };
+            // A ticket dropped as the slot was taken gives the slot back unsent.
+            if admit.is_closed() {return;}
+            let sent=taken.and_then(|held|worker.send(Request {operation,response,held}));
+            let _=admit.send(sent);
+        });
+        Ok(Ticket::Async(rx,Some(admitted)))
+    }
+    /// Send under the taken slot. A request the worker cannot receive is
+    /// dropped here, and its hold on the slot with it.
+    fn send(&self,request:Request)->Result<()> {
+        let sent=match &self.sender {
+            Sender::Blocking(sender)=>sender.try_send(request).is_ok(),
+            Sender::Async(sender)=>sender.try_send(request).is_ok(),
         };
-        let request=Request {operation,response};
-        let result=match &self.sender {
-            Sender::Blocking(sender)=>sender.try_send(request).map_err(|_|anyhow!("backend worker unavailable")),
-            Sender::Async(sender)=>sender.try_send(request).map_err(|_|anyhow!("backend worker unavailable")),
-        }.map(|_|ticket);
-        if result.is_err() {self.busy.store(false,Ordering::Release);}
-        result
+        anyhow::ensure!(sent,"backend worker unavailable");
+        Ok(())
     }
-    pub(crate) fn source(&self,source:&str,batches:&FactBatches,prior:Vec<FactEntry>,cause:&str)->Result<Ticket> {
-        self.submit(Operation::Source(source.into(),batches.clone(),prior,cause.into()),false)
+    pub(crate) fn source(&self,source:&str,batches:&FactBatches,prior:Vec<FactEntry>,cause:&str,deadline:Option<Instant>)->Result<Ticket> {
+        self.submit(Operation::Source(source.into(),batches.clone(),prior,cause.into()),false,deadline)
     }
-    pub(crate) fn source_awaitable(&self,source:&str,batches:&FactBatches,prior:Vec<FactEntry>,cause:&str)->Result<Ticket> {
-        self.submit(Operation::Source(source.into(),batches.clone(),prior,cause.into()),true)
+    pub(crate) fn source_awaitable(&self,source:&str,batches:&FactBatches,prior:Vec<FactEntry>,cause:&str,deadline:Option<Instant>)->Result<Ticket> {
+        self.submit(Operation::Source(source.into(),batches.clone(),prior,cause.into()),true,deadline)
     }
-    pub(crate) fn identity_awaitable(&self)->Result<Ticket>{self.submit(Operation::Identity,true)}
-    pub(crate) fn read_awaitable(&self,cause:&str)->Result<Ticket>{self.submit(Operation::Read(cause.into()),true)}
-    pub(crate) fn start_identity(&self)->Result<Ticket>{self.submit(Operation::Identity,false)}
-    pub(crate) fn start_read(&self,cause:&str)->Result<Ticket>{self.submit(Operation::Read(cause.into()),false)}
+    pub(crate) fn identity_awaitable(&self,deadline:Option<Instant>)->Result<Ticket>{self.submit(Operation::Identity,true,deadline)}
+    pub(crate) fn read_awaitable(&self,cause:&str,deadline:Option<Instant>)->Result<Ticket>{self.submit(Operation::Read(cause.into()),true,deadline)}
+    pub(crate) fn start_identity(&self,deadline:Option<Instant>)->Result<Ticket>{self.submit(Operation::Identity,false,deadline)}
+    pub(crate) fn start_read(&self,cause:&str,deadline:Option<Instant>)->Result<Ticket>{self.submit(Operation::Read(cause.into()),false,deadline)}
     pub(crate) fn read(&self,cause:&str,deadline:Option<Instant>)->Result<Option<Vec<FactEntry>>> {
         self.synchronous()?;
-        self.start_read(cause)?.facts_until(deadline)
+        self.start_read(cause,deadline)?.facts_until(deadline)
     }
 }
 impl FactSink for Worker {
     fn incarnation(&mut self)->Result<Option<String>> {
         self.synchronous()?;
-        self.start_identity()?.identity_until(self.settled())
+        let deadline=self.settled();
+        self.start_identity(deadline)?.identity_until(deadline)
     }
     fn replace_source(&mut self,source:&str,batches:&FactBatches,prior:&[FactEntry],cause:&str)->Result<usize> {
         self.synchronous()?;
-        self.source(source,batches,prior.to_vec(),cause)?.count_until(self.settled())
+        let deadline=self.settled();
+        self.source(source,batches,prior.to_vec(),cause,deadline)?.count_until(deadline)
     }
     fn replace(&mut self,entity:&str,facts:&[FactEntry],cause:&str)->Result<usize> {
         self.synchronous()?;
-        self.submit(Operation::Replace(entity.into(),facts.into(),cause.into()),false)?.count_until(self.settled())
+        let deadline=self.settled();
+        self.submit(Operation::Replace(entity.into(),facts.into(),cause.into()),false,deadline)?.count_until(deadline)
     }
     fn retract(&mut self,facts:&[FactEntry],cause:&str)->Result<usize> {
         self.synchronous()?;
-        self.submit(Operation::Retract(facts.into(),cause.into()),false)?.count_until(self.settled())
+        let deadline=self.settled();
+        self.submit(Operation::Retract(facts.into(),cause.into()),false,deadline)?.count_until(deadline)
     }
     fn facts_caused_by(&self,cause:&str)->Result<Option<Vec<FactEntry>>>{self.read(cause,self.settled())}
     fn retains_history(&self)->bool{self.history}
+}
+```
+
+A submission that finds the worker holding an earlier operation waits for it
+up to its own deadline, and when that deadline passes first it is refused as
+busy, never sent. The refusal leaves the worker as it was, so the next
+submission after the held operation finishes is admitted. Both ways of
+waiting, blocking and awaited, refuse the same way. The tests after it pin
+the three ways the slot could otherwise be lost or misused: a sink that
+panics gives it back, so a waiter under quiescence is answered instead of
+waiting forever; a dropped ticket's waiting operation never reaches the
+sink; and a waiter woken at its deadline, by a give-back that lands just
+then, is refused and takes nothing. The last is made exact without racing
+clocks: the test holds the slot's lock from the moment the waiter parks
+until its deadline has passed, so the give-back and the deadline land
+together.
+
+<a name="chunk-busy-submission-deadline"></a><sub>[`src/delivery.rs`](../../crates/x0k-folio-ingest/src/delivery.rs) · `#busy-submission-deadline`</sub>
+
+```rust {#busy-submission-deadline file="src/delivery.rs"}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A sink whose identity answer waits until the test releases it.
+    struct Gated(mpsc::Receiver<()>);
+    impl FactSink for Gated {
+        fn incarnation(&mut self)->Result<Option<String>>{let _=self.0.recv();Ok(Some("held".into()))}
+        fn replace(&mut self,_:&str,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retract(&mut self,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retains_history(&self)->bool{false}
+    }
+    #[tokio::test]
+    async fn a_submission_whose_deadline_passes_behind_a_held_operation_is_refused_as_busy() {
+        let (release,held)=mpsc::channel();
+        let worker=Worker::new(Box::new(Gated(held)));
+        let first=worker.start_identity(None).unwrap();
+        let wait=Duration::from_millis(50);
+        for awaited in [false,true] {
+            let started=Instant::now();
+            let refused=if awaited {
+                match worker.identity_awaitable(Some(started+wait)) {Ok(ticket)=>ticket.identity_async(Some(started+wait)).await,Err(error)=>Err(error)}
+            } else {
+                worker.start_identity(Some(started+wait)).and_then(|ticket|ticket.identity_until(Some(started+wait)))
+            };
+            assert_eq!(refused.map_err(|error|error.to_string()),Err("backend still busy; source remains pending".to_string()));
+            assert!(started.elapsed()>=wait,"refused before its deadline, after {:?}",started.elapsed());
+        }
+        release.send(()).unwrap();
+        assert_eq!(first.identity_until(None).unwrap(),Some("held".to_string()));
+        release.send(()).unwrap();
+        let deadline=Some(Instant::now()+GRACE_CEILING);
+        let next=worker.start_identity(deadline).unwrap().identity_until(deadline);
+        assert_eq!(next.unwrap(),Some("held".to_string()),"a refused submission left the worker busy");
+    }
+    /// A sink whose first identity answer panics.
+    struct Panics(bool);
+    impl FactSink for Panics {
+        fn incarnation(&mut self)->Result<Option<String>> {
+            assert!(std::mem::replace(&mut self.0,true),"the sink panics on its first call");
+            Ok(Some("after".into()))
+        }
+        fn replace(&mut self,_:&str,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retract(&mut self,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retains_history(&self)->bool{false}
+    }
+    #[tokio::test]
+    async fn a_sink_that_panics_gives_the_slot_back_so_the_next_submission_is_answered_at_once() {
+        // Under quiescence a slot the panic left taken would be waited on
+        // forever; this bound turns that into a failure.
+        let bound=Duration::from_secs(10);
+        for awaited in [false,true] {
+            let worker=Worker::new(Box::new(Panics(false)));
+            let first=worker.start_identity(None).unwrap();
+            assert_eq!(first.identity_until(None).map_err(|error|error.to_string()),Err("backend identity pending".to_string()));
+            let next=if awaited {
+                tokio::time::timeout(bound,async {worker.identity_awaitable(None)?.identity_async(None).await}).await.ok()
+            } else {
+                let (answer,answered)=mpsc::channel();
+                let handle=worker.clone();
+                std::thread::spawn(move || {let _=answer.send(handle.start_identity(None).and_then(|ticket|ticket.identity_until(None)));});
+                tokio::task::spawn_blocking(move || answered.recv_timeout(bound)).await.unwrap().ok()
+            };
+            let next=next.expect("the next submission waited on a slot the panic left taken").map_err(|error|error.to_string());
+            // The worker ended with the panic: the submission finds it gone.
+            assert!(matches!(next.as_ref().map_err(String::as_str),Err("backend worker unavailable"|"backend identity pending")),
+                "awaited {awaited}: {next:?}");
+        }
+    }
+    /// A sink that counts identity calls, holds the first until released, and
+    /// signals when it is dropped, which is when its worker has ended.
+    struct Counted {calls:Arc<std::sync::atomic::AtomicUsize>,release:mpsc::Receiver<()>,dropped:mpsc::Sender<()>}
+    impl FactSink for Counted {
+        fn incarnation(&mut self)->Result<Option<String>> {
+            if self.calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst)==0 {let _=self.release.recv();}
+            Ok(Some("counted".into()))
+        }
+        fn replace(&mut self,_:&str,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retract(&mut self,_:&[FactEntry],_:&str)->Result<usize>{Ok(0)}
+        fn retains_history(&self)->bool{false}
+    }
+    impl Drop for Counted {fn drop(&mut self){let _=self.dropped.send(());}}
+    #[tokio::test]
+    async fn an_awaited_submission_whose_ticket_is_dropped_never_reaches_the_sink() {
+        let (release,gate)=mpsc::channel();
+        let (dropped,ended)=mpsc::channel();
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker=Worker::new(Box::new(Counted {calls:calls.clone(),release:gate,dropped}));
+        let first=worker.start_identity(None).unwrap();
+        drop(worker.identity_awaitable(None).unwrap());
+        release.send(()).unwrap();
+        assert_eq!(first.identity_until(None).unwrap(),Some("counted".to_string()));
+        drop(worker);
+        // The worker ends once no handle on it remains, after any operation
+        // still sent to it has run.
+        let ended=tokio::task::spawn_blocking(move || ended.recv_timeout(Duration::from_secs(10))).await.unwrap();
+        assert!(ended.is_ok(),"a handle on the worker outlived the dropped ticket");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1,"the dropped ticket's operation reached the sink");
+    }
+    /// Lock the slot once a waiter has parked on it.
+    fn parked_lock(slot:&Slot)->std::sync::MutexGuard<'_,bool> {
+        loop {
+            let taken=slot.taken.lock().unwrap();
+            if slot.parked.load(std::sync::atomic::Ordering::SeqCst)>0 {return taken;}
+            drop(taken);std::thread::yield_now();
+        }
+    }
+    #[test]
+    fn a_blocking_waiter_woken_at_its_deadline_is_refused_and_takes_nothing() {
+        let slot=Slot::new();
+        let held=slot.try_take().unwrap();
+        let at=Instant::now()+Duration::from_millis(50);
+        let waiter={let slot=slot.clone();std::thread::spawn(move || slot.take(Some(at)).map(drop))};
+        // The waiter cannot run again while this holds the lock, so the slot
+        // is given back exactly when the waiter's deadline has passed.
+        let mut taken=parked_lock(&slot);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        // Given back by hand under the lock `held` would wait on.
+        *taken=false;slot.freed.notify_all();drop(taken);std::mem::forget(held);
+        assert_eq!(waiter.join().unwrap().map_err(|error|error.to_string()),Err(BUSY.to_string()));
+        assert!(slot.try_take().is_some(),"the refused waiter took the slot");
+    }
+    #[tokio::test]
+    async fn an_awaited_waiter_woken_at_its_deadline_is_refused_and_takes_nothing() {
+        let slot=Slot::new();
+        let held=slot.try_take().unwrap();
+        let at=Instant::now()+Duration::from_millis(50);
+        let waiter=tokio::spawn({let slot=slot.clone();async move {slot.take_async(Some(at)).await.map(drop)}});
+        while slot.parked.load(std::sync::atomic::Ordering::SeqCst)==0 {tokio::task::yield_now().await;}
+        // The waiter is polled again only once this test awaits, by which
+        // time its deadline has passed and the slot is free.
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        drop(held);
+        assert_eq!(waiter.await.unwrap().map_err(|error|error.to_string()),Err(BUSY.to_string()));
+        assert!(slot.try_take().is_some(),"the refused waiter took the slot");
+    }
 }
 ```
 
@@ -1916,10 +2224,60 @@ async fn timed_out_backend_stays_pending_while_next_source_reaches_healthy_sink(
 }
 ```
 
+A delivery that gives up on a write leaves the worker holding it, and the
+next call on that backend follows at once: here a direct sink call, whose
+deadline is the thirty-second ceiling. It waits for the held write and then
+runs, after it. A direct sink call blocks the thread it is made on for as
+long as it waits, so a caller on an async runtime makes it inside
+`spawn_blocking`. It can never wait on the runtime it parks: the blocking
+path refuses an async backend, and a blocking backend's worker is its own
+thread.
+
+<a name="chunk-overrun-then-direct-call"></a><sub>[`tests/standalone.rs`](../../crates/x0k-folio-ingest/tests/standalone.rs) · `#overrun-then-direct-call`</sub>
+
+```rust {#overrun-then-direct-call file="tests/standalone.rs"}
+#[tokio::test]
+async fn a_direct_sink_call_after_an_overrun_delivery_waits_for_the_held_write() {
+    struct Overrun { view: MemorySink, order: Arc<Mutex<Vec<String>>>, first: AtomicBool }
+    impl FactSink for Overrun {
+        fn replace(&mut self, entity:&str,facts:&[FactEntry],cause:&str)->Result<usize> {
+            // The first write outlasts the grace below ten times over.
+            if self.first.swap(false,Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_secs(1)); }
+            self.order.lock().unwrap().push(entity.to_string());
+            self.view.replace(entity,facts,cause)
+        }
+        fn retract(&mut self,facts:&[FactEntry],cause:&str)->Result<usize> { self.view.retract(facts,cause) }
+        fn retains_history(&self)->bool { false }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let state_path = scratch.path().join("state");
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let backends = Mutex::new(vec![
+        Backend::new("slow",Overrun {view:MemorySink::default(),order:order.clone(),first:AtomicBool::new(true)})
+            .with_delivery_grace(std::time::Duration::from_millis(100)),
+    ]);
+    let path=root.path().join("a.txt"); std::fs::write(&path,"urn:a=A").unwrap();
+    lifecycle::apply_path_change(&Lines,&path,&state_path,&backends).await.unwrap();
+    let abandoned = x0k_folio_ingest::checkpoint::load_state(&state_path).unwrap();
+    assert!(abandoned.files.values().all(|file| !file.acked_by.contains("slow")),
+        "the delivery gave up on the overrun write");
+    let direct = FactEntry {entity:"urn:direct".into(),predicate:"urn:label".into(),
+        value:FactValue::Text("D".into()),cause:Some("direct".into())};
+    // A direct sink call blocks its thread, so it runs off the runtime's.
+    let applied = tokio::task::spawn_blocking(move ||
+        backends.lock().unwrap()[0].sink_mut().replace("urn:direct",&[direct],"direct")).await.unwrap();
+    assert_eq!(applied.map_err(|error| error.to_string()),Ok(1));
+    assert_eq!(*order.lock().unwrap(),vec!["urn:a".to_string(),"urn:direct".to_string()],
+        "the held write ran first");
+}
+```
+
 The same sink under the batch policy is the other half of that test, and it
 is the one that pins what a bounded wait costs a closed collection. A sink
 slower than the grace does not simply report one source late: the abandoned
-write keeps the worker, so the *second* source is refused before it starts,
+write keeps the worker, and the *second* source's wait for it runs out first,
+so it is refused before it starts,
 and a collection of any size lands with nothing acknowledged. Waiting for
 quiescence acknowledges both.
 

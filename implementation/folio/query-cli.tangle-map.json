@@ -1,6 +1,6 @@
 {
   "source": "implementation/folio/query-cli.md",
-  "source_hash": "d897d763ab147145",
+  "source_hash": "cb3d1edbed2892ff",
   "pipelines": [
     {
       "kind": "identity-tangle",
@@ -9,11 +9,11 @@
       "outputs": [
         {
           "path": "crates/x0k-folio-cli/Cargo.toml",
-          "hash": "c93512af5d8647f8"
+          "hash": "07f7bb92ab93949b"
         },
         {
           "path": "crates/x0k-folio-cli/src/main.rs",
-          "hash": "81bc485071d9a89c"
+          "hash": "d024c6fe49b304a7"
         }
       ]
     }

@@ -1149,8 +1149,10 @@ two builds that compile different vocabulary slices, and a fixture
 that wrote `x0k:implements` would measure the module selection, not the
 face — the lesson [`checking.md`](../folio/checking.md) records. The
 well-formed fixture takes its edge predicate from the compiled slice at
-runtime, spelled as the header's term; the defective one uses a term no
-module will ever declare.
+runtime, spelled as the header's term: the first whose domain admits a
+design and whose range is open, as `check` reads them, since a term
+with a domain refuses the classes outside it. The defective one uses a
+term no module will ever declare.
 
 <a name="chunk-tests-doc"></a><sub>[`tests/cli_faces.rs`](../../crates/x0k-tangle/tests/cli_faces.rs) · `#tests-doc`</sub>
 
@@ -1175,16 +1177,27 @@ use tempfile::TempDir;
 <a name="chunk-tests-fixture"></a><sub>[`tests/cli_faces.rs`](../../crates/x0k-tangle/tests/cli_faces.rs) · `#tests-fixture`</sub>
 
 ```rust {#tests-fixture file="tests/cli_faces.rs"}
-/// A predicate this build is certain to accept, as the header writes it,
-/// so the well-formed fixture measures the face and not the module
-/// selection.
+/// A predicate this build is certain to accept from a design, as the
+/// header writes it: the first document edge whose domain admits a
+/// design and whose range is open, so the well-formed fixture measures the
+/// face and not the module selection.
 fn shipped_predicate() -> String {
-    let snake = x0k_ontology::KNOWN_EDGE_PREDICATES
-        .first()
-        .copied()
-        .expect("a build whose vocabulary declares no document edge ships no document module");
-    let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
-    format!("x0k:{camel}")
+    use x0k_ontology::concept_facts::{OntologyModel, RDFS_DOMAIN, RDFS_RANGE};
+    let model = OntologyModel::shipped();
+    let design = model.expand("x0k:Design");
+    let accepts_a_design = |predicate: &str| {
+        let iri = model.expand(predicate);
+        model.admitted_classes(&iri, RDFS_DOMAIN).is_none_or(|classes| classes.contains(&design))
+            && model.admitted_classes(&iri, RDFS_RANGE).is_none()
+    };
+    x0k_ontology::KNOWN_EDGE_PREDICATES
+        .iter()
+        .map(|snake| {
+            let camel = x0k_ontology::snake_to_camel(snake).expect("every known predicate has a term");
+            format!("x0k:{camel}")
+        })
+        .find(|predicate| accepts_a_design(predicate))
+        .expect("a build whose vocabulary declares no document edge a design may state ships no document module")
 }
 
 /// A design document with one edge, one affordance and the signifier that
